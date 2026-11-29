@@ -42,9 +42,18 @@ jobs:
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          NEXT_PUBLIC_CLIPROBIN_ACCOUNT_URL: ${{ vars.NEXT_PUBLIC_CLIPROBIN_ACCOUNT_URL }}
+          NEXT_PUBLIC_CLIPROBIN_GOOGLE_AUTH: ${{ vars.NEXT_PUBLIC_CLIPROBIN_GOOGLE_AUTH }}
         run: |
           if ($env:NEXT_PUBLIC_SUPABASE_URL -notmatch '^https://' -or $env:NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY -notmatch '^sb_publishable_') {
             throw "Set the Supabase project URL and publishable key in GitHub Actions repository variables before publishing."
+          }
+          $accountUri = $null
+          if (-not [Uri]::TryCreate($env:NEXT_PUBLIC_CLIPROBIN_ACCOUNT_URL, [UriKind]::Absolute, [ref]$accountUri) -or $accountUri.Scheme -ne 'https' -or [string]::IsNullOrWhiteSpace($accountUri.Host) -or $accountUri.UserInfo) {
+            throw "Set NEXT_PUBLIC_CLIPROBIN_ACCOUNT_URL to the public HTTPS Account & Plans address before publishing."
+          }
+          if ($env:NEXT_PUBLIC_CLIPROBIN_GOOGLE_AUTH -ne '1') {
+            throw "Set NEXT_PUBLIC_CLIPROBIN_GOOGLE_AUTH=1 before publishing the official Clip Robin Windows app."
           }
 
       - name: Read app version for release notes
@@ -153,9 +162,9 @@ jobs:
           releaseBody: |
             [Download the Windows installer (.exe)](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Clip.Robin_${{ steps.app-version.outputs.version }}_x64-setup.exe)
 
-            - Redesigned the studio UI (`taste`) with clearer Free vs Pro badges, compact modal sizing, and browser-based Google account sign-in plus desktop password setup support.
-            - Added 12 new viral Reels & YouTube Shorts subtitle styles (**Hormozi**, **Hype**, **Sticker**, **Marker**, **Neon**, **Flame**, **Cinema**, **Podcast**, **Electric**, **Aesthetic**, **Sunset**, and **Night Box**) alongside pre-rendered FFmpeg previews (`18` total styles).
-            - Updated Account & Plans with the public account page link, clearer callback/PKCE error messages, and Google-to-desktop password setup.
+            - Enabled the Google account option in Windows builds and added release checks for the public account-page address and Google setting.
+            - Account creation and password recovery use the hosted Clip Robin account page and branded confirmation/reset emails. Google users can choose **Set app password** in their browser, then sign in to Windows with their email and that password.
+            - Kept test and live billing settings separate. Real paid upgrades remain gated until Polar approval and the live payment connection are complete.
 
             Use the Windows installer above to install or update Clip Robin. Local editing and exports are available without an account.
           releaseDraft: false
