@@ -194,7 +194,48 @@ def test_generate_clips_route_invalid_framing_mode(tmp_path: Path, monkeypatch: 
 
     response = client.post("/api/projects/project_001/generate-clips?framing_mode=circle")
     assert response.status_code == 422
-    assert "Framing mode must be 'standard', 'square_rounded', or 'true_9_16'" in response.json()["detail"]
+    assert "Framing mode must be 'standard', 'square_rounded', 'true_9_16', or 'gaming_split'" in response.json()["detail"]
+
+
+def test_generate_clips_route_gaming_split_and_crop_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CLIPROBIN_PROJECTS_DIR", str(tmp_path))
+    project_dir = tmp_path / "project_005"
+    project_dir.mkdir(parents=True)
+    (project_dir / "source.mp4").write_bytes(b"dummy video")
+
+    captured = {}
+
+    def mock_run_generation(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+
+    monkeypatch.setattr("app.routes.clips.run_clip_generation", mock_run_generation)
+    monkeypatch.setattr("app.services.smart_framing.probe_video_dimensions", lambda *a, **kw: (1920, 1080))
+    monkeypatch.setattr("app.services.video_editor.find_ffmpeg", lambda *a, **kw: "ffmpeg")
+
+    response = client.post(
+        "/api/projects/project_005/generate-clips?framing_mode=gaming_split&webcam_preset=top_right&webcam_zoom=3.4"
+    )
+    assert response.status_code == 200
+    assert "gaming_split" in captured["args"]
+    assert captured["kwargs"]["webcam_preset"] == "top_right"
+    assert captured["kwargs"]["webcam_zoom"] == 3.4
+
+    # Invalid webcam preset returns 422
+    bad_resp = client.post("/api/projects/project_005/generate-clips?framing_mode=gaming_split&webcam_preset=floating_orb")
+    assert bad_resp.status_code == 422
+
+    # Crop preview endpoint returns dual game + webcam crop ratios for gaming_split
+    preview_resp = client.get(
+        "/api/projects/project_005/crop-preview?framing_mode=gaming_split&webcam_preset=bottom_right&webcam_zoom=3.0&crop_anchor_x=0.5"
+    )
+    assert preview_resp.status_code == 200
+    prev = preview_resp.json()
+    assert prev["framing_mode"] == "gaming_split"
+    assert prev["detected_zone"] == "bottom_right"
+    assert prev["x_ratio"] > 0.5
+    assert prev["y_ratio"] > 0.5
+    assert prev["game_w_ratio"] > 0.5
 
 
 def test_generate_clips_route_square_rounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

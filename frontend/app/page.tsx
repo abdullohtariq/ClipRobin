@@ -12,13 +12,22 @@ import React, {
 } from "react";
 import Link from "next/link";
 import {
+  formatWebcamPresetLabel,
   getProjects,
   Project,
   FramingMode,
   CaptionStyle,
   CaptionAnimation,
   TrackingMode,
+  VALID_FRAMING_MODES,
+  VALID_WEBCAM_PRESETS,
+  WebcamPreset,
 } from "@/src/lib/api";
+import {
+  computeClientGamingPreviewRects,
+  GamingSplitCardGraphic,
+  GamingSplitControls,
+} from "@/src/components/gaming-split-controls";
 import { DashboardProjectSkeleton } from "@/src/components/skeletons";
 import { CAPTION_STYLE_OPTIONS } from "@/src/components/caption-style-picker";
 import { ClipSettings, ClipDuration } from "@/src/components/clip-settings";
@@ -103,6 +112,10 @@ export default function Home() {
   const [framingMode, setFramingMode] = useState<FramingMode>("standard");
   const [trackingMode, setTrackingMode] = useState<TrackingMode>("locked");
   const [cropAnchorX, setCropAnchorX] = useState<number>(0.5);
+  const [webcamPreset, setWebcamPreset] = useState<WebcamPreset>("auto");
+  const [webcamX, setWebcamX] = useState<number>(0.0);
+  const [webcamY, setWebcamY] = useState<number>(1.0);
+  const [webcamZoom, setWebcamZoom] = useState<number>(3.0);
   const [compatibilityNotice, setCompatibilityNotice] = useState<string | null>(null);
 
   // Step 3 State: Project Name & Remaining Options
@@ -155,8 +168,24 @@ export default function Home() {
     const syncPreferences = () => {
       try {
         const savedFraming = localStorage.getItem("cliprobin_framing_mode");
-        if (savedFraming && ["standard", "square_rounded", "true_9_16"].includes(savedFraming)) {
+        if (savedFraming && (VALID_FRAMING_MODES as readonly string[]).includes(savedFraming)) {
           setFramingMode(savedFraming as FramingMode);
+        }
+        const savedWebcamPreset = localStorage.getItem("cliprobin_webcam_preset");
+        if (savedWebcamPreset && (VALID_WEBCAM_PRESETS as readonly string[]).includes(savedWebcamPreset)) {
+          setWebcamPreset(savedWebcamPreset as WebcamPreset);
+        }
+        const savedWebcamX = localStorage.getItem("cliprobin_webcam_x");
+        if (savedWebcamX !== null && !Number.isNaN(Number(savedWebcamX))) {
+          setWebcamX(Math.max(0, Math.min(1, Number(savedWebcamX))));
+        }
+        const savedWebcamY = localStorage.getItem("cliprobin_webcam_y");
+        if (savedWebcamY !== null && !Number.isNaN(Number(savedWebcamY))) {
+          setWebcamY(Math.max(0, Math.min(1, Number(savedWebcamY))));
+        }
+        const savedWebcamZoom = localStorage.getItem("cliprobin_webcam_zoom");
+        if (savedWebcamZoom !== null && !Number.isNaN(Number(savedWebcamZoom))) {
+          setWebcamZoom(Math.max(1.2, Math.min(5.0, Number(savedWebcamZoom))));
         }
         const savedTrackingMode = localStorage.getItem("cliprobin_tracking_mode");
         if (savedTrackingMode && ["locked", "cuts", "follow"].includes(savedTrackingMode)) {
@@ -417,10 +446,47 @@ export default function Home() {
             ? "Selected Full 9:16 Crop. Speaker Cuts active (stationary shot per speaker)."
             : "Selected Full 9:16 Crop. Follow Speaker active (smooth camera tracking).",
         );
+      } else if (mode === "gaming_split") {
+        setCompatibilityNotice(
+          webcamPreset === "auto"
+            ? "Selected Gaming Split (Top Game · Bottom Player). Smart Facecam Auto-Detect active with center-seam captions."
+            : `Selected Gaming Split (Top Game · Bottom Player: ${formatWebcamPresetLabel(webcamPreset)}) with center-seam captions.`,
+        );
       } else {
         setCompatibilityNotice("Selected 16:9 Letterbox widescreen canvas.");
       }
     }
+  };
+
+  const handleWebcamPresetChange = (preset: WebcamPreset) => {
+    setWebcamPreset(preset);
+    try {
+      localStorage.setItem("cliprobin_webcam_preset", preset);
+    } catch {}
+  };
+
+  const handleWebcamXChange = (x: number) => {
+    const clamped = Math.max(0, Math.min(1, x));
+    setWebcamX(clamped);
+    try {
+      localStorage.setItem("cliprobin_webcam_x", String(clamped));
+    } catch {}
+  };
+
+  const handleWebcamYChange = (y: number) => {
+    const clamped = Math.max(0, Math.min(1, y));
+    setWebcamY(clamped);
+    try {
+      localStorage.setItem("cliprobin_webcam_y", String(clamped));
+    } catch {}
+  };
+
+  const handleWebcamZoomChange = (zoom: number) => {
+    const clamped = Math.max(1.2, Math.min(5.0, zoom));
+    setWebcamZoom(clamped);
+    try {
+      localStorage.setItem("cliprobin_webcam_zoom", String(clamped));
+    } catch {}
   };
 
   const handleTrackingModeChange = (mode: TrackingMode) => {
@@ -511,6 +577,10 @@ export default function Home() {
         faceTracking: framingMode === "true_9_16" ? trackingMode === "follow" : false,
         trackingMode: framingMode === "true_9_16" ? trackingMode : "locked",
         cropAnchorX,
+        webcamPreset,
+        webcamX,
+        webcamY,
+        webcamZoom,
       },
     });
 
@@ -838,7 +908,7 @@ export default function Home() {
 
                 {/* Aspect ratio selectable cards */}
                 <div
-                  className="grid grid-cols-1 @md:grid-cols-3 gap-3"
+                  className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3"
                   role="radiogroup"
                   aria-label="Output aspect ratio"
                 >
@@ -891,9 +961,19 @@ export default function Home() {
                       </div>
                     }
                   />
+
+                  {/* Option 4: Gaming Split */}
+                  <OptionCard
+                    title="Gaming Split"
+                    subtitle="Top game · Bottom cam"
+                    badge={<Badge variant="emerald" size="sm">Gaming</Badge>}
+                    selected={hasSelectedRatio && framingMode === "gaming_split"}
+                    onClick={() => handleSelectFramingMode("gaming_split")}
+                    previewGraphic={<GamingSplitCardGraphic />}
+                  />
                 </div>
 
-                {/* 9:16 Crop Framing Mode - Exclusively active in 9:16 */}
+                {/* 9:16 Crop Framing Mode or Gaming Split Controls */}
                 {framingMode === "true_9_16" ? (
                   <div className="rounded-xl border border-zinc-800 bg-[#0c0c0e] p-4 space-y-3 animate-fade-in">
                     <div className="flex items-center justify-between gap-2">
@@ -999,10 +1079,23 @@ export default function Home() {
                       </div>
                     )}
                   </div>
+                ) : framingMode === "gaming_split" ? (
+                  <GamingSplitControls
+                    webcamPreset={webcamPreset}
+                    onWebcamPresetChange={handleWebcamPresetChange}
+                    webcamX={webcamX}
+                    onWebcamXChange={handleWebcamXChange}
+                    webcamY={webcamY}
+                    onWebcamYChange={handleWebcamYChange}
+                    webcamZoom={webcamZoom}
+                    onWebcamZoomChange={handleWebcamZoomChange}
+                    cropAnchorX={cropAnchorX}
+                    onCropAnchorXChange={handleCropAnchorXChange}
+                  />
                 ) : (
                   <div className="rounded-xl border border-zinc-800/80 bg-[#0c0c0e] p-2.5 px-3 flex items-center justify-between text-xs text-zinc-400">
-                    <span>Locked Crop &amp; Speaker Tracking apply to Full 9:16 Crop.</span>
-                    <Badge variant="neutral" size="sm">9:16 Only</Badge>
+                    <span>Speaker Tracking &amp; Webcam Split controls apply to Full 9:16 and Gaming Split.</span>
+                    <Badge variant="neutral" size="sm">9:16 Modes</Badge>
                   </div>
                 )}
 
@@ -1110,6 +1203,14 @@ export default function Home() {
                   onTrackingModeChange={handleTrackingModeChange}
                   cropAnchorX={cropAnchorX}
                   onCropAnchorXChange={handleCropAnchorXChange}
+                  webcamPreset={webcamPreset}
+                  onWebcamPresetChange={handleWebcamPresetChange}
+                  webcamX={webcamX}
+                  onWebcamXChange={handleWebcamXChange}
+                  webcamY={webcamY}
+                  onWebcamYChange={handleWebcamYChange}
+                  webcamZoom={webcamZoom}
+                  onWebcamZoomChange={handleWebcamZoomChange}
                   showCaptions={showCaptions}
                   onShowCaptionsChange={(subs) => {
                     setShowCaptions(subs);
@@ -1204,6 +1305,114 @@ export default function Home() {
                           </div>
                         </div>
                       )
+                    ) : framingMode === "gaming_split" ? (
+                      // 50/50 Gaming Split: Upper Gameplay + Lower Player Cam
+                      (() => {
+                        const splitRects = computeClientGamingPreviewRects(
+                          webcamPreset,
+                          webcamX,
+                          webcamY,
+                          webcamZoom,
+                          cropAnchorX,
+                        );
+                        return (
+                          <div className="size-full flex flex-col bg-black">
+                            {/* Upper Half: Gameplay */}
+                            <div className="relative h-1/2 w-full overflow-hidden bg-zinc-950 flex items-center justify-center">
+                              {videoPreviewUrl ? (
+                                <video
+                                  src={videoPreviewUrl}
+                                  data-decorative-loop="true"
+                                  muted
+                                  autoPlay
+                                  loop
+                                  playsInline
+                                  style={{ objectPosition: `${Math.round(cropAnchorX * 100)}% 50%` }}
+                                  className="size-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex flex-col items-center text-center p-2">
+                                  <span className="text-[11px] font-semibold text-emerald-300">Upper Half · Game</span>
+                                  <span className="text-[10px] text-zinc-400 mt-0.5">
+                                    Gameplay ({Math.round(cropAnchorX * 100)}% X)
+                                  </span>
+                                </div>
+                              )}
+                              <span className="absolute top-3 left-2.5 z-10 px-1.5 py-0.5 rounded bg-black/75 border border-emerald-500/30 text-[9px] font-mono font-semibold text-emerald-300">
+                                GAME
+                              </span>
+                            </div>
+
+                            {/* 2px Split Seam */}
+                            <div className="h-[2px] w-full bg-black border-y border-emerald-500/40 shrink-0 z-10" />
+
+                            {/* Lower Half: Player Webcam */}
+                            <div className="relative h-1/2 w-full overflow-hidden bg-zinc-900 flex items-center justify-center">
+                              {videoPreviewUrl && webcamPreset !== "auto" ? (
+                                <div
+                                  className="absolute"
+                                  style={{
+                                    width: `${(1 / splitRects.cam.w) * 100}%`,
+                                    height: `${(1 / splitRects.cam.h) * 100}%`,
+                                    left: `${(-splitRects.cam.x / splitRects.cam.w) * 100}%`,
+                                    top: `${(-splitRects.cam.y / splitRects.cam.h) * 100}%`,
+                                  }}
+                                >
+                                  <video
+                                    src={videoPreviewUrl}
+                                    data-decorative-loop="true"
+                                    muted
+                                    autoPlay
+                                    loop
+                                    playsInline
+                                    className="size-full object-fill"
+                                  />
+                                </div>
+                              ) : videoPreviewUrl ? (
+                                <>
+                                  <video
+                                    src={videoPreviewUrl}
+                                    data-decorative-loop="true"
+                                    muted
+                                    autoPlay
+                                    loop
+                                    playsInline
+                                    className="size-full object-cover opacity-35 blur-[2px] scale-110"
+                                  />
+                                  <div className="absolute inset-0 flex flex-col items-center justify-center p-3 text-center">
+                                    <div className="size-10 rounded-full border border-dashed border-amber-400/75 bg-amber-500/15 flex items-center justify-center">
+                                      <svg className="size-5 text-amber-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                        <circle cx="12" cy="8" r="3.5" />
+                                        <path d="M6.5 20v-1.5a5.5 5.5 0 0 1 11 0V20" />
+                                      </svg>
+                                    </div>
+                                    <span className="mt-1.5 text-[11px] font-semibold text-amber-300">
+                                      Auto-Detect Facecam
+                                    </span>
+                                    <span className="text-[10px] text-zinc-300">
+                                      Finds player cam in any corner
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="flex flex-col items-center text-center p-2">
+                                  <span className="text-[11px] font-semibold text-amber-300">
+                                    Lower Half · {formatWebcamPresetLabel(webcamPreset)}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-400 mt-0.5">
+                                    {webcamPreset === "auto"
+                                      ? "Auto-detects streamer webcam"
+                                      : `${webcamZoom.toFixed(1)}× zoom crop`}
+                                  </span>
+                                </div>
+                              )}
+                              <span className="absolute bottom-2.5 left-2.5 z-10 px-1.5 py-0.5 rounded bg-black/75 border border-amber-400/35 text-[9px] font-mono font-semibold text-amber-300">
+                                {formatWebcamPresetLabel(webcamPreset)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()
                     ) : framingMode === "square_rounded" ? (
                       // 1:1 Rounded Square Card
                       <div className="size-full bg-black flex items-center justify-center p-3">
@@ -1262,7 +1471,11 @@ export default function Home() {
                     {showCaptions && (
                       <div
                         className={`absolute inset-x-2 z-20 text-center pointer-events-none transition-all duration-200 ${
-                          framingMode === "square_rounded" ? "bottom-[18%]" : "bottom-[26.5%]"
+                          framingMode === "gaming_split"
+                            ? "top-1/2 -translate-y-1/2"
+                            : framingMode === "square_rounded"
+                            ? "bottom-[18%]"
+                            : "bottom-[26.5%]"
                         }`}
                       >
                         <LiveMovingCaptions
@@ -1287,6 +1500,8 @@ export default function Home() {
                           : trackingMode === "cuts"
                           ? "9:16 Cuts"
                           : "9:16 Follow"
+                        : framingMode === "gaming_split"
+                        ? `Gaming Split · ${formatWebcamPresetLabel(webcamPreset)}`
                         : framingMode === "square_rounded"
                         ? "1:1 Rounded"
                         : "16:9 Letterbox"}

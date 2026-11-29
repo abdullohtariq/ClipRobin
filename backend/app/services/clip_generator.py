@@ -284,6 +284,10 @@ def generate_clips(
     job_id: str | None = None,
     tracking_mode: str | None = None,
     crop_anchor_x: float | None = None,
+    webcam_preset: str | None = None,
+    webcam_x: float | None = None,
+    webcam_y: float | None = None,
+    webcam_zoom: float | None = None,
     hosted_hook_token: str | None = None,
 ) -> list[dict[str, Any]]:
     source_files = [
@@ -638,6 +642,44 @@ def generate_clips(
         else:
             use_crop_anchor_x = 0.5
 
+        from app.services.smart_framing import normalize_webcam_preset
+        if webcam_preset is not None:
+            use_webcam_preset = normalize_webcam_preset(webcam_preset)
+        elif "webcam_preset" in saved_options:
+            use_webcam_preset = normalize_webcam_preset(str(saved_options["webcam_preset"]))
+        else:
+            use_webcam_preset = "auto"
+
+        if webcam_x is not None:
+            use_webcam_x = max(0.0, min(1.0, float(webcam_x)))
+        elif "webcam_x" in saved_options:
+            try:
+                use_webcam_x = max(0.0, min(1.0, float(saved_options["webcam_x"])))
+            except (TypeError, ValueError):
+                use_webcam_x = 0.0
+        else:
+            use_webcam_x = 0.0
+
+        if webcam_y is not None:
+            use_webcam_y = max(0.0, min(1.0, float(webcam_y)))
+        elif "webcam_y" in saved_options:
+            try:
+                use_webcam_y = max(0.0, min(1.0, float(saved_options["webcam_y"])))
+            except (TypeError, ValueError):
+                use_webcam_y = 1.0
+        else:
+            use_webcam_y = 1.0
+
+        if webcam_zoom is not None:
+            use_webcam_zoom = max(1.2, min(5.0, float(webcam_zoom)))
+        elif "webcam_zoom" in saved_options:
+            try:
+                use_webcam_zoom = max(1.2, min(5.0, float(saved_options["webcam_zoom"])))
+            except (TypeError, ValueError):
+                use_webcam_zoom = 3.0
+        else:
+            use_webcam_zoom = 3.0
+
         generation_options_payload: dict[str, Any] = {
             "generation_mode": applied_generation_mode,
             "requested_generation_mode": requested_generation_mode,
@@ -653,6 +695,10 @@ def generate_clips(
             "face_tracking": use_face_tracking,
             "tracking_mode": use_tracking_mode,
             "crop_anchor_x": round(use_crop_anchor_x, 3),
+            "webcam_preset": use_webcam_preset,
+            "webcam_x": round(use_webcam_x, 3),
+            "webcam_y": round(use_webcam_y, 3),
+            "webcam_zoom": round(use_webcam_zoom, 2),
             "clip_duration_seconds": int(max_clip_seconds),
             "clip_count": requested_clip_count,
         }
@@ -670,6 +716,7 @@ def generate_clips(
             raise ValueError("Analysis contains no clips")
 
         tracking_data: dict[str, Any] | None = None
+        webcam_data: dict[str, Any] | None = None
         if use_framing_mode == "true_9_16":
             from app.services.smart_framing import analyze_speaker_tracking, build_clip_crop_preview
             from app.services.video_editor import find_ffmpeg
@@ -694,6 +741,32 @@ def generate_clips(
             generation_options_payload["requested_tracking_mode"] = tracking_data.get("requested_tracking_mode", use_tracking_mode)
             generation_options_payload["applied_tracking_mode"] = tracking_data.get("applied_tracking_mode", use_tracking_mode)
             generation_options_payload["tracking_fallback_reason"] = tracking_data.get("fallback_reason")
+        elif use_framing_mode == "gaming_split":
+            from app.services.smart_framing import analyze_gaming_webcam
+            from app.services.video_editor import find_ffmpeg
+            if progress_callback and use_webcam_preset == "auto":
+                progress_callback("Analyzing webcam layout (Gaming Split): 0%", 0, len(analysis_clips))
+
+            def webcam_progress(step_str: str, cur_f: int, tot_f: int) -> None:
+                if progress_callback:
+                    progress_callback(step_str, 0, len(analysis_clips))
+
+            max_webcam_duration = max((c.get("end", 0.0) for c in analysis_clips), default=100.0) + 1.0
+            webcam_data = analyze_gaming_webcam(
+                project_directory=project_directory,
+                ffmpeg_path=find_ffmpeg(),
+                cancel_event=cancel_event,
+                progress_callback=webcam_progress,
+                max_duration=max_webcam_duration,
+                webcam_preset=use_webcam_preset,
+                webcam_x=use_webcam_x,
+                webcam_y=use_webcam_y,
+                webcam_zoom=use_webcam_zoom,
+            )
+            generation_options_payload["requested_webcam_preset"] = webcam_data.get("requested_webcam_preset", use_webcam_preset)
+            generation_options_payload["applied_webcam_preset"] = webcam_data.get("applied_webcam_preset", use_webcam_preset)
+            generation_options_payload["detected_zone"] = webcam_data.get("detected_zone")
+            generation_options_payload["tracking_fallback_reason"] = webcam_data.get("fallback_reason")
 
         if progress_callback:
             progress_callback("Rendering clips", 0, len(analysis_clips))
@@ -731,6 +804,10 @@ def generate_clips(
                     "face_tracking": use_face_tracking,
                     "tracking_mode": use_tracking_mode,
                     "crop_anchor_x": use_crop_anchor_x,
+                    "webcam_preset": use_webcam_preset,
+                    "webcam_x": use_webcam_x,
+                    "webcam_y": use_webcam_y,
+                    "webcam_zoom": use_webcam_zoom,
                 }
                 if transcript_language:
                     render_kwargs["language"] = transcript_language
@@ -761,6 +838,10 @@ def generate_clips(
                     "face_tracking": use_face_tracking,
                     "tracking_mode": use_tracking_mode,
                     "crop_anchor_x": round(use_crop_anchor_x, 3),
+                    "webcam_preset": use_webcam_preset,
+                    "webcam_x": round(use_webcam_x, 3),
+                    "webcam_y": round(use_webcam_y, 3),
+                    "webcam_zoom": round(use_webcam_zoom, 2),
                     "requested_generation_mode": requested_generation_mode,
                     "applied_generation_mode": applied_generation_mode,
                     "staged": True,
@@ -777,12 +858,29 @@ def generate_clips(
                     clip["crop_preview"] = clip_metadata["crop_preview"]
                     clip["applied_tracking_mode"] = clip_metadata["applied_tracking_mode"]
                     clip["tracking_fallback_reason"] = clip_metadata["tracking_fallback_reason"]
+                elif webcam_data is not None and use_framing_mode == "gaming_split":
+                    from app.services.smart_framing import build_gaming_crop_preview
+                    clip_preview = build_gaming_crop_preview(
+                        webcam_data, float(clip["start"]), float(clip["end"]), crop_anchor_x=use_crop_anchor_x
+                    )
+                    clip_metadata["applied_webcam_preset"] = webcam_data.get("applied_webcam_preset", use_webcam_preset)
+                    clip_metadata["detected_zone"] = clip_preview.get("detected_zone")
+                    clip_metadata["tracking_fallback_reason"] = webcam_data.get("fallback_reason")
+                    clip_metadata["crop_preview"] = clip_preview
+                    clip["crop_preview"] = clip_preview
+                    clip["applied_webcam_preset"] = clip_metadata["applied_webcam_preset"]
+                    clip["detected_zone"] = clip_metadata["detected_zone"]
+                    clip["tracking_fallback_reason"] = clip_metadata["tracking_fallback_reason"]
                 clip["framing_mode"] = use_framing_mode
                 clip["caption_style"] = use_caption_style
                 clip["caption_animation"] = use_caption_animation
                 clip["face_tracking"] = use_face_tracking
                 clip["tracking_mode"] = use_tracking_mode
                 clip["crop_anchor_x"] = round(use_crop_anchor_x, 3)
+                clip["webcam_preset"] = use_webcam_preset
+                clip["webcam_x"] = round(use_webcam_x, 3)
+                clip["webcam_y"] = round(use_webcam_y, 3)
+                clip["webcam_zoom"] = round(use_webcam_zoom, 2)
 
                 generated.append(clip_metadata)
             except (KeyError, TypeError, ValueError, VideoEditorError) as error:
@@ -868,6 +966,10 @@ def render_single_clip(
     face_tracking: bool | None = None,
     tracking_mode: str | None = None,
     crop_anchor_x: float | None = None,
+    webcam_preset: str | None = None,
+    webcam_x: float | None = None,
+    webcam_y: float | None = None,
+    webcam_zoom: float | None = None,
     preserve_project_options: bool = False,
     keep_existing_top_line: bool = False,
 ) -> dict[str, Any]:
@@ -990,6 +1092,61 @@ def render_single_clip(
         else:
             use_crop_anchor_x = 0.5
 
+        from app.services.smart_framing import normalize_webcam_preset
+        if webcam_preset is not None:
+            use_webcam_preset = normalize_webcam_preset(webcam_preset)
+        elif target_clip.get("webcam_preset"):
+            use_webcam_preset = normalize_webcam_preset(str(target_clip["webcam_preset"]))
+        elif "webcam_preset" in saved_options:
+            use_webcam_preset = normalize_webcam_preset(str(saved_options["webcam_preset"]))
+        else:
+            use_webcam_preset = "auto"
+
+        if webcam_x is not None:
+            use_webcam_x = max(0.0, min(1.0, float(webcam_x)))
+        elif "webcam_x" in target_clip:
+            try:
+                use_webcam_x = max(0.0, min(1.0, float(target_clip["webcam_x"])))
+            except (TypeError, ValueError):
+                use_webcam_x = 0.0
+        elif "webcam_x" in saved_options:
+            try:
+                use_webcam_x = max(0.0, min(1.0, float(saved_options["webcam_x"])))
+            except (TypeError, ValueError):
+                use_webcam_x = 0.0
+        else:
+            use_webcam_x = 0.0
+
+        if webcam_y is not None:
+            use_webcam_y = max(0.0, min(1.0, float(webcam_y)))
+        elif "webcam_y" in target_clip:
+            try:
+                use_webcam_y = max(0.0, min(1.0, float(target_clip["webcam_y"])))
+            except (TypeError, ValueError):
+                use_webcam_y = 1.0
+        elif "webcam_y" in saved_options:
+            try:
+                use_webcam_y = max(0.0, min(1.0, float(saved_options["webcam_y"])))
+            except (TypeError, ValueError):
+                use_webcam_y = 1.0
+        else:
+            use_webcam_y = 1.0
+
+        if webcam_zoom is not None:
+            use_webcam_zoom = max(1.2, min(5.0, float(webcam_zoom)))
+        elif "webcam_zoom" in target_clip:
+            try:
+                use_webcam_zoom = max(1.2, min(5.0, float(target_clip["webcam_zoom"])))
+            except (TypeError, ValueError):
+                use_webcam_zoom = 3.0
+        elif "webcam_zoom" in saved_options:
+            try:
+                use_webcam_zoom = max(1.2, min(5.0, float(saved_options["webcam_zoom"])))
+            except (TypeError, ValueError):
+                use_webcam_zoom = 3.0
+        else:
+            use_webcam_zoom = 3.0
+
         if not preserve_project_options:
             if "generation_options" not in analysis:
                 analysis["generation_options"] = {}
@@ -1001,6 +1158,10 @@ def render_single_clip(
             analysis["generation_options"]["face_tracking"] = use_face_tracking
             analysis["generation_options"]["tracking_mode"] = use_tracking_mode
             analysis["generation_options"]["crop_anchor_x"] = round(use_crop_anchor_x, 3)
+            analysis["generation_options"]["webcam_preset"] = use_webcam_preset
+            analysis["generation_options"]["webcam_x"] = round(use_webcam_x, 3)
+            analysis["generation_options"]["webcam_y"] = round(use_webcam_y, 3)
+            analysis["generation_options"]["webcam_zoom"] = round(use_webcam_zoom, 2)
 
         transcript_segments = _load_transcript_segments(project_directory)
         transcript_language = _load_transcript_language(project_directory)
@@ -1033,6 +1194,10 @@ def render_single_clip(
             "face_tracking": use_face_tracking,
             "tracking_mode": use_tracking_mode,
             "crop_anchor_x": use_crop_anchor_x,
+            "webcam_preset": use_webcam_preset,
+            "webcam_x": use_webcam_x,
+            "webcam_y": use_webcam_y,
+            "webcam_zoom": use_webcam_zoom,
         }
         if transcript_language:
             render_kwargs["language"] = transcript_language
@@ -1052,6 +1217,10 @@ def render_single_clip(
         target_clip["face_tracking"] = use_face_tracking
         target_clip["tracking_mode"] = use_tracking_mode
         target_clip["crop_anchor_x"] = round(use_crop_anchor_x, 3)
+        target_clip["webcam_preset"] = use_webcam_preset
+        target_clip["webcam_x"] = round(use_webcam_x, 3)
+        target_clip["webcam_y"] = round(use_webcam_y, 3)
+        target_clip["webcam_zoom"] = round(use_webcam_zoom, 2)
 
         if use_framing_mode == "true_9_16":
             try:
@@ -1072,6 +1241,28 @@ def render_single_clip(
                 )
             except Exception:
                 pass
+        elif use_framing_mode == "gaming_split":
+            try:
+                from app.services.smart_framing import analyze_gaming_webcam, build_gaming_crop_preview
+                from app.services.video_editor import find_ffmpeg
+                wd = analyze_gaming_webcam(
+                    project_directory=project_directory,
+                    ffmpeg_path=find_ffmpeg(),
+                    max_duration=float(target_clip["end"]) + 1.0,
+                    webcam_preset=use_webcam_preset,
+                    webcam_x=use_webcam_x,
+                    webcam_y=use_webcam_y,
+                    webcam_zoom=use_webcam_zoom,
+                )
+                preview = build_gaming_crop_preview(
+                    wd, float(target_clip["start"]), float(target_clip["end"]), crop_anchor_x=use_crop_anchor_x
+                )
+                target_clip["applied_webcam_preset"] = wd.get("applied_webcam_preset", use_webcam_preset)
+                target_clip["detected_zone"] = preview.get("detected_zone")
+                target_clip["tracking_fallback_reason"] = wd.get("fallback_reason")
+                target_clip["crop_preview"] = preview
+            except Exception:
+                pass
 
         _atomic_write_json(analysis_path, analysis)
 
@@ -1088,5 +1279,9 @@ def render_single_clip(
             "face_tracking": use_face_tracking,
             "tracking_mode": use_tracking_mode,
             "crop_anchor_x": round(use_crop_anchor_x, 3),
+            "webcam_preset": use_webcam_preset,
+            "webcam_x": round(use_webcam_x, 3),
+            "webcam_y": round(use_webcam_y, 3),
+            "webcam_zoom": round(use_webcam_zoom, 2),
             "status": "ready",
         }

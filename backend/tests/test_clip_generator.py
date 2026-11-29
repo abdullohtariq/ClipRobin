@@ -1180,3 +1180,58 @@ def test_find_ffmpeg_missing_raises(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(VideoEditorError, match="FFmpeg was not found"):
         find_ffmpeg(auto_download=False)
 
+
+def test_create_clip_gaming_split_filter_graph_and_audio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.services.video_editor import create_clip
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_bytes(b"dummy gaming video" * 20)
+    output_video = tmp_path / "clips" / "clip_001.mp4"
+    watermark_img = tmp_path / "wm.png"
+    watermark_img.write_bytes(b"png")
+
+    captured: dict[str, object] = {}
+
+    class DummyPopen:
+        def __init__(self, cmd, cwd=None, **kwargs):
+            captured["cmd"] = cmd
+            filter_file = Path(cwd) / "filter-complex.txt"
+            captured["filter_graph"] = filter_file.read_text(encoding="utf-8")
+            output_video.parent.mkdir(parents=True, exist_ok=True)
+            output_video.write_bytes(b"rendered gaming mp4")
+            self.returncode = 0
+
+        def communicate(self, timeout=None):
+            return "", ""
+
+    monkeypatch.setattr("app.services.video_editor.find_ffmpeg", lambda *a, **kw: "ffmpeg")
+    monkeypatch.setattr("app.services.video_editor.has_audio_stream", lambda *a, **kw: True)
+    monkeypatch.setattr("app.services.video_editor.has_ass_filter", lambda *a, **kw: True)
+    monkeypatch.setattr("app.services.video_editor.find_watermark_file", lambda *a, **kw: watermark_img)
+    monkeypatch.setattr("app.services.smart_framing.probe_video_dimensions", lambda *a, **kw: (1920, 1080))
+    monkeypatch.setattr("subprocess.Popen", DummyPopen)
+
+    create_clip(
+        source_video,
+        output_video,
+        start_time=0.0,
+        end_time=15.0,
+        subtitle_segments=[{"start": 1.0, "end": 3.0, "text": "Insane clutch", "words": [{"start": 1.0, "end": 2.0, "text": "Insane"}, {"start": 2.0, "end": 3.0, "text": "clutch"}]}],
+        show_subtitles=True,
+        show_watermark=True,
+        framing_mode="gaming_split",
+        caption_style="robin",
+        webcam_preset="top_left",
+        webcam_zoom=3.2,
+    )
+
+    fg = str(captured["filter_graph"])
+    cmd = list(captured["cmd"])  # type: ignore[arg-type]
+    assert "[0:v]split=2[v_game_src][v_cam_src]" in fg
+    assert "scale=720:640,setsar=1[v_top]" in fg
+    assert "x='0':y='0',scale=720:640,setsar=1[v_bot]" in fg
+    assert "[v_top][v_bot]vstack=inputs=2" in fg
+    assert "ass=captions.ass:fontsdir=fonts" in fg
+    assert "0:a?" in cmd
+
+

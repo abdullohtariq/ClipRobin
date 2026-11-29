@@ -71,6 +71,13 @@ def test_safe_vertical_positioning():
     )
     assert r"\pos(360,940)" in ass_916
 
+    # 4. Gaming Split: Y=640 with \an5 middle-center alignment right on the top-game / bottom-player seam!
+    ass_gaming = generate_ass_subtitles(
+        segments, clip_start=0.0, clip_end=2.0, framing_mode="gaming_split", top_line="CLUTCH 1V5 ACE", has_watermark=True
+    )
+    assert r"\an5\pos(360,640)" in ass_gaming
+    assert r"\an8\pos(360,190)" in ass_gaming
+
 
 def test_all_25_combinations():
     segments = [

@@ -2563,3 +2563,938 @@ def get_crop_filter_for_clip(
         expr = f"if(lt(t,{cut_t:.3f}),{value},{expr})"
 
     return crop_w, crop_h, expr
+
+
+# ---------------------------------------------------------------------------
+# Gaming Split (Top Half: Gameplay 9:8, Bottom Half: Player Webcam 9:8)
+# ---------------------------------------------------------------------------
+
+GAMING_WEBCAM_VERSION = 1
+WEBCAM_SAMPLE_FPS = 1.5
+WEBCAM_SAMPLE_WIDTH = 960
+WEBCAM_YUNET_THRESHOLD = 0.56
+
+WEBCAM_PRESETS = {
+    "auto",
+    "top_left",
+    "middle_left",
+    "bottom_left",
+    "top_right",
+    "middle_right",
+    "bottom_right",
+    "bottom_center",
+    "custom",
+}
+
+WEBCAM_PRESET_ANCHORS: dict[str, tuple[float, float]] = {
+    "top_left": (0.0, 0.0),
+    "middle_left": (0.0, 0.5),
+    "bottom_left": (0.0, 1.0),
+    "top_right": (1.0, 0.0),
+    "middle_right": (1.0, 0.5),
+    "bottom_right": (1.0, 1.0),
+    "bottom_center": (0.5, 1.0),
+}
+
+
+def normalize_webcam_preset(preset: str | None) -> str:
+    val = (preset or "auto").strip().lower()
+    if val in WEBCAM_PRESETS:
+        return val
+    return "auto"
+
+
+def _classify_screen_zone(cx_ratio: float, cy_ratio: float) -> str:
+    col = "left" if cx_ratio < 0.36 else ("right" if cx_ratio > 0.64 else "center")
+    row = "top" if cy_ratio < 0.36 else ("bottom" if cy_ratio > 0.64 else "middle")
+    if row == "middle" and col == "center":
+        return "center"
+    return f"{row}_{col}"
+
+
+def compute_gaming_game_crop(
+    orig_w: int,
+    orig_h: int,
+    crop_anchor_x: float = 0.5,
+) -> tuple[int, int, int, int]:
+    """Compute 9:8 (720x640) gameplay crop window (w, h, x, y) inside (orig_w, orig_h)."""
+    safe_w = max(2, orig_w - (orig_w % 2))
+    safe_h = max(2, orig_h - (orig_h % 2))
+    target_aspect = 9.0 / 8.0
+
+    if (safe_w / float(safe_h)) >= target_aspect:
+        game_h = safe_h
+        game_w = int(round(game_h * target_aspect)) & ~1
+    else:
+        game_w = safe_w
+        game_h = int(round(game_w / target_aspect)) & ~1
+
+    game_w = max(2, min(safe_w, game_w))
+    game_h = max(2, min(safe_h, game_h))
+    game_x = _locked_crop_left(crop_anchor_x, game_w, safe_w)
+    game_y = max(0, ((safe_h - game_h) // 2) & ~1)
+    return game_w, game_h, game_x, game_y
+
+
+def compute_manual_webcam_crop(
+    orig_w: int,
+    orig_h: int,
+    webcam_preset: str = "bottom_left",
+    webcam_x: float = 0.0,
+    webcam_y: float = 1.0,
+    webcam_zoom: float = 3.0,
+) -> tuple[int, int, int, int, float, float, float]:
+    """Compute manual 9:8 webcam crop (w, h, x, y, eff_x, eff_y, eff_zoom)."""
+    safe_w = max(2, orig_w - (orig_w % 2))
+    safe_h = max(2, orig_h - (orig_h % 2))
+    preset = normalize_webcam_preset(webcam_preset)
+    if preset in WEBCAM_PRESET_ANCHORS:
+        eff_x, eff_y = WEBCAM_PRESET_ANCHORS[preset]
+    else:
+        eff_x = max(0.0, min(1.0, float(webcam_x)))
+        eff_y = max(0.0, min(1.0, float(webcam_y)))
+
+    eff_zoom = max(1.2, min(5.0, float(webcam_zoom)))
+    target_aspect = 9.0 / 8.0
+    base_h = safe_h if (safe_w / float(safe_h)) >= target_aspect else int(round(safe_w / target_aspect))
+
+    cam_h = max(64, min(safe_h, int(round(base_h / eff_zoom)) & ~1))
+    cam_w = max(64, min(safe_w, int(round(cam_h * target_aspect)) & ~1))
+    if cam_w > safe_w:
+        cam_w = safe_w
+        cam_h = max(2, min(safe_h, int(round(cam_w / target_aspect)) & ~1))
+    if cam_h > safe_h:
+        cam_h = safe_h
+        cam_w = max(2, min(safe_w, int(round(cam_h * target_aspect)) & ~1))
+
+    cam_x = _locked_crop_left(eff_x, cam_w, safe_w)
+    cam_y = _locked_crop_left(eff_y, cam_h, safe_h)
+    return cam_w, cam_h, cam_x, cam_y, round(eff_x, 4), round(eff_y, 4), round(eff_zoom, 2)
+
+
+def _face_box_to_webcam_crop(
+    face_cx: float,
+    face_cy: float,
+    face_w: float,
+    face_h: float,
+    orig_w: int,
+    orig_h: int,
+) -> tuple[int, int, int, int]:
+    """Convert a detected streamer face box into a tight 9:8 webcam region (w, h, x, y)."""
+    safe_w = max(2, orig_w - (orig_w % 2))
+    safe_h = max(2, orig_h - (orig_h % 2))
+    target_aspect = 9.0 / 8.0
+    base_h = float(safe_h if (safe_w / float(safe_h)) >= target_aspect else (safe_w / target_aspect))
+
+    desired_h = max(face_h * 2.65, face_w * 2.40)
+    desired_h = max(base_h * 0.16, min(base_h * 0.62, desired_h))
+
+    cam_h = max(64, min(safe_h, int(round(desired_h)) & ~1))
+    cam_w = max(64, min(safe_w, int(round(cam_h * target_aspect)) & ~1))
+    if cam_w > safe_w:
+        cam_w = safe_w
+        cam_h = max(2, min(safe_h, int(round(cam_w / target_aspect)) & ~1))
+
+    crop_cx = face_cx
+    crop_cy = face_cy + face_h * 0.15  # include chin/neck/mic while keeping clean headroom
+
+    raw_left = crop_cx - cam_w * 0.5
+    raw_top = crop_cy - cam_h * 0.5
+
+    # Snap cleanly to frame edges when webcam overlay touches an OBS screen border
+    if raw_left < safe_w * 0.025:
+        cam_x = 0
+    elif raw_left + cam_w > safe_w * 0.975:
+        cam_x = max(0, safe_w - cam_w)
+    else:
+        cam_x = max(0, min(safe_w - cam_w, int(round(raw_left)) & ~1))
+
+    if raw_top < safe_h * 0.025:
+        cam_y = 0
+    elif raw_top + cam_h > safe_h * 0.975:
+        cam_y = max(0, safe_h - cam_h)
+    else:
+        cam_y = max(0, min(safe_h - cam_h, int(round(raw_top)) & ~1))
+
+    return cam_w, cam_h, cam_x, cam_y
+
+
+def _scan_gaming_webcam_faces(
+    source_path: Path,
+    ffmpeg_path: str,
+    orig_w: int,
+    orig_h: int,
+    video_duration: float,
+    cancel_event: threading.Event | None,
+    progress_callback: Any | None,
+    max_duration: float | None = None,
+) -> tuple[list[tuple[float, list[tuple[float, float, float, float, float]]]], float]:
+    """Decode sampled frames at 960px width so small corner facecams are reliably detected."""
+    import cv2
+
+    sample_w = min(WEBCAM_SAMPLE_WIDTH, orig_w)
+    sample_w -= sample_w % 2
+    sample_w = max(64, sample_w)
+    sample_h = int(round(sample_w * orig_h / max(1, orig_w)))
+    sample_h += sample_h % 2
+    sample_h = max(64, sample_h)
+    scale_x = orig_w / float(sample_w)
+    scale_y = orig_h / float(sample_h)
+
+    scrfd_detector, _ = _get_models()
+    yunet_detector = None
+    if scrfd_detector is None:
+        yunet_detector = cv2.FaceDetectorYN.create(
+            model=str(get_yunet_model_path()),
+            config="",
+            input_size=(sample_w, sample_h),
+            score_threshold=WEBCAM_YUNET_THRESHOLD,
+            nms_threshold=0.3,
+            top_k=5000,
+        )
+
+    frame_interval = 1.0 / WEBCAM_SAMPLE_FPS
+    frame_bytes = sample_w * sample_h * 3
+    duration_args = (
+        ["-t", f"{max(1.0, max_duration + 1.0):.2f}"]
+        if (max_duration is not None and max_duration > 0)
+        else []
+    )
+    ffmpeg_cmd = [
+        ffmpeg_path,
+        "-hide_banner", "-loglevel", "error",
+        "-threads", "0",
+        "-i", str(source_path),
+        *duration_args,
+        "-an", "-sn", "-dn",
+        "-vf", f"fps={WEBCAM_SAMPLE_FPS:g},scale={sample_w}:{sample_h}:flags=area",
+        "-f", "rawvideo",
+        "-pix_fmt", "bgr24",
+        "pipe:",
+    ]
+    process = subprocess.Popen(
+        ffmpeg_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        **get_no_window_subprocess_kwargs(),
+    )
+
+    sampled: list[tuple[float, list[tuple[float, float, float, float, float]]]] = []
+    report_every = max(1, int(round(WEBCAM_SAMPLE_FPS * 5)))
+    frame_idx = 0
+
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                process.kill()
+                from app.services.video_editor import ClipGenerationCancelled
+                raise ClipGenerationCancelled("Clip generation was cancelled")
+
+            raw = process.stdout.read(frame_bytes)
+            if len(raw) < frame_bytes:
+                break
+
+            t = frame_idx * frame_interval
+            if max_duration is not None and t >= max_duration:
+                process.terminate()
+                break
+
+            if progress_callback and frame_idx % report_every == 0:
+                pct = min(99, int(round((t / max(1.0, video_duration)) * 100)))
+                progress_callback(f"Analyzing webcam layout (Gaming Split): {pct}%", int(t), int(video_duration))
+
+            frame = np.frombuffer(raw, dtype=np.uint8).reshape((sample_h, sample_w, 3))
+            raw_dets: list[dict[str, Any]] = []
+            if scrfd_detector is not None:
+                raw_dets = scrfd_detector.detect(frame, score_thresh=0.48)
+            elif yunet_detector is not None:
+                _, faces = yunet_detector.detect(frame)
+                if faces is not None:
+                    for f in faces:
+                        x, y, w, h = float(f[0]), float(f[1]), float(f[2]), float(f[3])
+                        lms = f[4:14].reshape((5, 2)).astype(np.float32)
+                        score = float(f[14]) if len(f) > 14 else 0.7
+                        bbox = (x, y, w, h)
+                        if _is_plausible_face(bbox, lms, frame_w=sample_w, frame_h=sample_h):
+                            raw_dets.append({"bbox": bbox, "score": score, "landmarks": lms})
+                    raw_dets = _suppress_parasite_detections(raw_dets)
+
+            frame_dets: list[tuple[float, float, float, float, float]] = []
+            for d in raw_dets:
+                bx, by, bw, bh = d["bbox"]
+                cx_orig = (bx + bw * 0.5) * scale_x
+                cy_orig = (by + bh * 0.5) * scale_y
+                w_orig = bw * scale_x
+                h_orig = bh * scale_y
+                frame_dets.append((cx_orig, cy_orig, w_orig, h_orig, float(d.get("score", 0.7))))
+
+            sampled.append((round(t, 3), frame_dets))
+            frame_idx += 1
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except Exception:
+                process.kill()
+
+    return sampled, frame_interval
+
+
+def _cluster_and_resolve_webcam_shots(
+    sampled_frames: list[tuple[float, list[tuple[float, float, float, float, float]]]],
+    orig_w: int,
+    orig_h: int,
+    frame_interval: float,
+) -> list[dict[str, Any]]:
+    """Identify persistent stationary facecam region(s) while rejecting transient in-game faces."""
+    if not sampled_frames:
+        return []
+
+    clusters: list[dict[str, Any]] = []
+    for frame_idx, (t, dets) in enumerate(sampled_frames):
+        if not dets:
+            continue
+        # Rank detections in this frame by confidence * sqrt(area)
+        ordered = sorted(dets, key=lambda item: item[4] * ((item[2] * item[3]) ** 0.25), reverse=True)
+        used_clusters: set[int] = set()
+        for cx, cy, fw, fh, conf in ordered:
+            best_ci = -1
+            best_dist = float("inf")
+            for ci, cl in enumerate(clusters):
+                if ci in used_clusters:
+                    continue
+                tol_x = max(orig_w * 0.07, cl["mean_w"] * 1.15)
+                tol_y = max(orig_h * 0.08, cl["mean_h"] * 1.15)
+                dx = abs(cx - cl["mean_cx"])
+                dy = abs(cy - cl["mean_cy"])
+                scale_ratio = fh / max(1.0, cl["mean_h"])
+                if dx <= tol_x and dy <= tol_y and 0.50 <= scale_ratio <= 2.0:
+                    norm_d = (dx / max(1.0, tol_x)) + (dy / max(1.0, tol_y))
+                    if norm_d < best_dist:
+                        best_dist = norm_d
+                        best_ci = ci
+
+            if best_ci >= 0:
+                cl = clusters[best_ci]
+                used_clusters.add(best_ci)
+                cl["hits"].append((frame_idx, t, cx, cy, fw, fh, conf))
+                n = len(cl["hits"])
+                cl["mean_cx"] += (cx - cl["mean_cx"]) / n
+                cl["mean_cy"] += (cy - cl["mean_cy"]) / n
+                cl["mean_w"] += (fw - cl["mean_w"]) / n
+                cl["mean_h"] += (fh - cl["mean_h"]) / n
+            else:
+                used_clusters.add(len(clusters))
+                clusters.append({
+                    "mean_cx": cx,
+                    "mean_cy": cy,
+                    "mean_w": fw,
+                    "mean_h": fh,
+                    "hits": [(frame_idx, t, cx, cy, fw, fh, conf)],
+                })
+
+    if not clusters:
+        return []
+
+    total_sampled = len(sampled_frames)
+    min_hits = 1 if total_sampled <= 3 else (2 if total_sampled <= 8 else 3)
+
+    scored_clusters: list[dict[str, Any]] = []
+    for cl in clusters:
+        hits = cl["hits"]
+        if len(hits) < min_hits:
+            continue
+        cxs = np.array([h[2] for h in hits], dtype=np.float64)
+        cys = np.array([h[3] for h in hits], dtype=np.float64)
+        fws = np.array([h[4] for h in hits], dtype=np.float64)
+        fhs = np.array([h[5] for h in hits], dtype=np.float64)
+        confs = np.array([h[6] for h in hits], dtype=np.float64)
+
+        med_cx = float(np.median(cxs))
+        med_cy = float(np.median(cys))
+        med_w = float(np.median(fws))
+        med_h = float(np.median(fhs))
+
+        std_x = float(np.std(cxs)) / max(1.0, float(orig_w))
+        std_y = float(np.std(cys)) / max(1.0, float(orig_h))
+        stability = 1.0 / (1.0 + 12.0 * float(np.hypot(std_x, std_y)))
+
+        nx = med_cx / max(1.0, float(orig_w))
+        ny = med_cy / max(1.0, float(orig_h))
+        edge_dist = max(abs(nx - 0.5) * 2.0, abs(ny - 0.5) * 2.0)
+
+        if edge_dist >= 0.42:
+            prior = 1.35  # Corner / side / top / bottom webcam overlay
+        elif (med_h / max(1.0, float(orig_h))) >= 0.22:
+            prior = 1.15  # Fullscreen streamer reaction cam
+        elif edge_dist < 0.30 and (med_h / max(1.0, float(orig_h))) < 0.18:
+            prior = 0.38  # Small face near center crosshair => likely in-game character
+        else:
+            prior = 0.90
+
+        score = float(len(hits)) * stability * prior * float(np.mean(confs))
+        cam_w, cam_h, cam_x, cam_y = _face_box_to_webcam_crop(med_cx, med_cy, med_w, med_h, orig_w, orig_h)
+        zone = _classify_screen_zone(
+            (cam_x + cam_w * 0.5) / max(1.0, float(orig_w)),
+            (cam_y + cam_h * 0.5) / max(1.0, float(orig_h)),
+        )
+        scored_clusters.append({
+            "score": score,
+            "hit_count": len(hits),
+            "hit_by_frame": {h[0]: h[6] for h in hits},
+            "cam_w": cam_w,
+            "cam_h": cam_h,
+            "cam_x": cam_x,
+            "cam_y": cam_y,
+            "zone": zone,
+            "med_cx": med_cx,
+            "med_cy": med_cy,
+        })
+
+    if not scored_clusters:
+        return []
+
+    scored_clusters.sort(key=lambda c: c["score"], reverse=True)
+    primary = scored_clusters[0]
+    valid_clusters = [primary]
+    for cand in scored_clusters[1:]:
+        # Keep distinct secondary webcam locations (e.g., streamer moved OBS cam mid-VOD)
+        dist_norm = np.hypot(
+            (cand["med_cx"] - primary["med_cx"]) / max(1.0, float(orig_w)),
+            (cand["med_cy"] - primary["med_cy"]) / max(1.0, float(orig_h)),
+        )
+        if (
+            cand["score"] >= primary["score"] * 0.20
+            and cand["hit_count"] >= max(min_hits, 4)
+            and dist_norm >= 0.20
+        ):
+            valid_clusters.append(cand)
+        if len(valid_clusters) >= 4:
+            break
+
+    if len(valid_clusters) == 1:
+        end_t = round(sampled_frames[-1][0] + frame_interval + 10.0, 3)
+        return [{
+            "start": 0.0,
+            "end": max(10.0, end_t),
+            "x": primary["cam_x"],
+            "y": primary["cam_y"],
+            "w": primary["cam_w"],
+            "h": primary["cam_h"],
+            "zone": primary["zone"],
+        }]
+
+    # Multi-cluster timeline: hold current webcam zone until another valid webcam zone
+    # is observed consistently while the current zone is absent.
+    active_idx = 0
+    for first_f in range(total_sampled):
+        present = [ci for ci, vc in enumerate(valid_clusters) if first_f in vc["hit_by_frame"]]
+        if present:
+            active_idx = present[0]
+            break
+
+    frame_assignments: list[int] = []
+    candidate_idx: int | None = None
+    candidate_streak = 0
+    min_switch_streak = max(2, int(round(1.5 / max(0.2, frame_interval))))
+
+    for f_idx in range(total_sampled):
+        if f_idx in valid_clusters[active_idx]["hit_by_frame"]:
+            candidate_idx = None
+            candidate_streak = 0
+            frame_assignments.append(active_idx)
+            continue
+
+        present = [ci for ci, vc in enumerate(valid_clusters) if f_idx in vc["hit_by_frame"]]
+        if present:
+            best_present = present[0]
+            if candidate_idx == best_present:
+                candidate_streak += 1
+            else:
+                candidate_idx = best_present
+                candidate_streak = 1
+            if candidate_streak >= min_switch_streak:
+                active_idx = best_present
+                candidate_idx = None
+                candidate_streak = 0
+        frame_assignments.append(active_idx)
+
+    # Backfill initial transition frames when a streak triggered a switch
+    raw_shots: list[dict[str, Any]] = []
+    for f_idx, ci in enumerate(frame_assignments):
+        t_start = round(sampled_frames[f_idx][0], 3)
+        t_end = round(
+            sampled_frames[f_idx + 1][0] if f_idx + 1 < total_sampled else sampled_frames[f_idx][0] + frame_interval + 10.0,
+            3,
+        )
+        vc = valid_clusters[ci]
+        if raw_shots and raw_shots[-1]["ci"] == ci:
+            raw_shots[-1]["end"] = t_end
+        else:
+            raw_shots.append({
+                "ci": ci,
+                "start": 0.0 if not raw_shots else t_start,
+                "end": t_end,
+                "x": vc["cam_x"],
+                "y": vc["cam_y"],
+                "w": vc["cam_w"],
+                "h": vc["cam_h"],
+                "zone": vc["zone"],
+            })
+
+    # Absorb any short blips (< 2.0s)
+    changed = True
+    while changed and len(raw_shots) > 1:
+        changed = False
+        for i, s in enumerate(raw_shots):
+            if (s["end"] - s["start"]) < 2.0:
+                if i == 0:
+                    raw_shots[1]["start"] = s["start"]
+                    raw_shots.pop(0)
+                else:
+                    raw_shots[i - 1]["end"] = s["end"]
+                    raw_shots.pop(i)
+                changed = True
+                break
+
+    for s in raw_shots:
+        s.pop("ci", None)
+    return raw_shots
+
+
+def analyze_gaming_webcam(
+    project_directory: Path,
+    ffmpeg_path: str,
+    cancel_event: threading.Event | None = None,
+    progress_callback: Any | None = None,
+    max_duration: float | None = None,
+    webcam_preset: str | None = "auto",
+    webcam_x: float = 0.0,
+    webcam_y: float = 1.0,
+    webcam_zoom: float = 3.0,
+) -> dict[str, Any]:
+    """Resolve player webcam region(s) for Gaming Split framing (auto facecam detection or manual override)."""
+    key = f"gaming_webcam::{Path(project_directory).resolve()}"
+    with _ANALYSIS_LOCKS_GUARD:
+        lock = _ANALYSIS_LOCKS.setdefault(key, threading.Lock())
+    with lock:
+        return _analyze_gaming_webcam_locked(
+            project_directory=project_directory,
+            ffmpeg_path=ffmpeg_path,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+            max_duration=max_duration,
+            webcam_preset=webcam_preset,
+            webcam_x=webcam_x,
+            webcam_y=webcam_y,
+            webcam_zoom=webcam_zoom,
+        )
+
+
+def _analyze_gaming_webcam_locked(
+    project_directory: Path,
+    ffmpeg_path: str,
+    cancel_event: threading.Event | None,
+    progress_callback: Any | None,
+    max_duration: float | None = None,
+    webcam_preset: str | None = "auto",
+    webcam_x: float = 0.0,
+    webcam_y: float = 1.0,
+    webcam_zoom: float = 3.0,
+) -> dict[str, Any]:
+    source_path = _find_source_video(project_directory)
+    signature = _source_signature(source_path)
+    preset = normalize_webcam_preset(webcam_preset)
+    analysis_cache = project_directory / "gaming_webcam_analysis.json"
+
+    cached_data: dict[str, Any] | None = None
+    if analysis_cache.is_file():
+        try:
+            loaded = json.loads(analysis_cache.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get("source") == signature:
+                cached_data = loaded
+        except Exception:
+            cached_data = None
+
+    if cached_data and cached_data.get("source_width") and cached_data.get("source_height"):
+        orig_w = int(cached_data["source_width"])
+        orig_h = int(cached_data["source_height"])
+    else:
+        orig_w, orig_h = probe_video_dimensions(source_path, ffmpeg_path)
+
+    manual_w, manual_h, manual_x, manual_y, eff_x, eff_y, eff_zoom = compute_manual_webcam_crop(
+        orig_w, orig_h, preset, webcam_x, webcam_y, webcam_zoom
+    )
+    manual_zone = _classify_screen_zone(
+        (manual_x + manual_w * 0.5) / max(1.0, float(orig_w)),
+        (manual_y + manual_h * 0.5) / max(1.0, float(orig_h)),
+    )
+
+    # Manual corner preset or custom region: zero face scan required!
+    if preset != "auto":
+        return {
+            "version": GAMING_WEBCAM_VERSION,
+            "source": signature,
+            "source_width": orig_w,
+            "source_height": orig_h,
+            "requested_webcam_preset": preset,
+            "applied_webcam_preset": preset,
+            "webcam_x": eff_x,
+            "webcam_y": eff_y,
+            "webcam_zoom": eff_zoom,
+            "detected_zone": manual_zone,
+            "fallback_reason": None,
+            "shots": [{
+                "start": 0.0,
+                "end": 999999.0,
+                "x": manual_x,
+                "y": manual_y,
+                "w": manual_w,
+                "h": manual_h,
+                "zone": manual_zone,
+            }],
+        }
+
+    model_directory = os.environ.get(_EXTERNAL_FACE_MODELS_ENV, "").strip()
+    model_signature = (
+        hashlib.sha256(model_directory.encode()).hexdigest()
+        if model_directory and not getattr(sys, "frozen", False)
+        else None
+    )
+
+    if cached_data is not None:
+        try:
+            if (
+                cached_data.get("version") == GAMING_WEBCAM_VERSION
+                and cached_data.get("face_model_signature") == model_signature
+                and isinstance(cached_data.get("shots"), list)
+                and cached_data.get("shots")
+            ):
+                scanned_val = float(cached_data.get("scanned_duration", 0.0) or 0.0)
+                cached_vid_dur = float(cached_data.get("video_duration", 0.0) or 0.0)
+                if cached_data.get("is_full_scan"):
+                    duration_ok = True
+                elif max_duration is None:
+                    duration_ok = cached_vid_dur > 0 and scanned_val >= cached_vid_dur - 0.5
+                else:
+                    needed = min(cached_vid_dur, max_duration) if cached_vid_dur > 0 else max_duration
+                    duration_ok = scanned_val >= needed - 0.5
+
+                if duration_ok:
+                    if cached_data.get("no_facecam_detected"):
+                        return {
+                            **cached_data,
+                            "requested_webcam_preset": "auto",
+                            "applied_webcam_preset": "fallback_manual",
+                            "webcam_x": eff_x,
+                            "webcam_y": eff_y,
+                            "webcam_zoom": eff_zoom,
+                            "detected_zone": manual_zone,
+                            "shots": [{
+                                "start": 0.0,
+                                "end": 999999.0,
+                                "x": manual_x,
+                                "y": manual_y,
+                                "w": manual_w,
+                                "h": manual_h,
+                                "zone": manual_zone,
+                            }],
+                        }
+                    return {
+                        **cached_data,
+                        "requested_webcam_preset": "auto",
+                        "webcam_x": eff_x,
+                        "webcam_y": eff_y,
+                        "webcam_zoom": eff_zoom,
+                    }
+        except Exception:
+            pass
+
+    video_duration = 100.0
+    try:
+        from app.services.video_editor import get_media_duration
+        d = get_media_duration(source_path, ffmpeg_path)
+        if d and d > 0:
+            video_duration = float(d)
+    except Exception:
+        pass
+
+    from app.services.video_editor import ClipGenerationCancelled
+    effective_duration = min(video_duration, max_duration) if max_duration is not None else video_duration
+    try:
+        sampled_frames, frame_interval = _scan_gaming_webcam_faces(
+            source_path=source_path,
+            ffmpeg_path=ffmpeg_path,
+            orig_w=orig_w,
+            orig_h=orig_h,
+            video_duration=effective_duration,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+            max_duration=max_duration,
+        )
+    except ClipGenerationCancelled:
+        raise
+    except Exception as exc:
+        logger.warning("Gaming webcam auto-detection failed; using fallback webcam anchor: %s", exc)
+        return {
+            "version": GAMING_WEBCAM_VERSION,
+            "source": signature,
+            "face_model_signature": model_signature,
+            "source_width": orig_w,
+            "source_height": orig_h,
+            "requested_webcam_preset": "auto",
+            "applied_webcam_preset": "fallback_manual",
+            "webcam_x": eff_x,
+            "webcam_y": eff_y,
+            "webcam_zoom": eff_zoom,
+            "detected_zone": manual_zone,
+            "fallback_reason": f"Webcam auto-detection unavailable ({type(exc).__name__}); used fallback corner ({manual_zone.replace('_', '-')}).",
+            "shots": [{
+                "start": 0.0,
+                "end": 999999.0,
+                "x": manual_x,
+                "y": manual_y,
+                "w": manual_w,
+                "h": manual_h,
+                "zone": manual_zone,
+            }],
+        }
+
+    shots = _cluster_and_resolve_webcam_shots(sampled_frames, orig_w, orig_h, frame_interval)
+    is_full_scan = bool(max_duration is None or max_duration >= video_duration - 0.5)
+
+    if not shots:
+        fallback_msg = (
+            f"No persistent player facecam detected; used fallback webcam region ({manual_zone.replace('_', '-')}). "
+            "You can pick a specific corner or custom crop in Reframe."
+        )
+        cache_payload = {
+            "version": GAMING_WEBCAM_VERSION,
+            "source": signature,
+            "face_model_signature": model_signature,
+            "source_width": orig_w,
+            "source_height": orig_h,
+            "scanned_duration": round(effective_duration, 3),
+            "video_duration": round(video_duration, 3),
+            "is_full_scan": is_full_scan,
+            "no_facecam_detected": True,
+            "requested_webcam_preset": "auto",
+            "applied_webcam_preset": "fallback_manual",
+            "detected_zone": manual_zone,
+            "fallback_reason": fallback_msg,
+            "shots": [{
+                "start": 0.0,
+                "end": 999999.0,
+                "x": manual_x,
+                "y": manual_y,
+                "w": manual_w,
+                "h": manual_h,
+                "zone": manual_zone,
+            }],
+        }
+        _write_cache(analysis_cache, cache_payload)
+        return {
+            **cache_payload,
+            "webcam_x": eff_x,
+            "webcam_y": eff_y,
+            "webcam_zoom": eff_zoom,
+        }
+
+    primary_zone = str(shots[0].get("zone", "bottom_left"))
+    result = {
+        "version": GAMING_WEBCAM_VERSION,
+        "source": signature,
+        "face_model_signature": model_signature,
+        "source_width": orig_w,
+        "source_height": orig_h,
+        "scanned_duration": round(effective_duration, 3),
+        "video_duration": round(video_duration, 3),
+        "is_full_scan": is_full_scan,
+        "no_facecam_detected": False,
+        "requested_webcam_preset": "auto",
+        "applied_webcam_preset": f"auto_{primary_zone}",
+        "webcam_x": eff_x,
+        "webcam_y": eff_y,
+        "webcam_zoom": eff_zoom,
+        "detected_zone": primary_zone,
+        "fallback_reason": None,
+        "shots": shots,
+    }
+    _write_cache(analysis_cache, result)
+    return result
+
+
+def get_gaming_split_regions_for_clip(
+    webcam_data: dict[str, Any],
+    clip_start: float,
+    clip_end: float,
+    crop_anchor_x: float = 0.5,
+) -> dict[str, Any]:
+    """Resolve FFmpeg crop dimensions & expressions for both upper gameplay and lower player webcam."""
+    orig_w = max(2, int(webcam_data.get("source_width", 1920)))
+    orig_h = max(2, int(webcam_data.get("source_height", 1080)))
+    safe_w = orig_w - (orig_w % 2)
+    safe_h = orig_h - (orig_h % 2)
+
+    game_w, game_h, game_x, game_y = compute_gaming_game_crop(safe_w, safe_h, crop_anchor_x)
+
+    shots = webcam_data.get("shots") or []
+    clip_duration = max(0.1, clip_end - clip_start)
+    overlapping: list[dict[str, Any]] = []
+    for s in shots:
+        s_start = float(s.get("start", 0.0))
+        s_end = float(s.get("end", 0.0))
+        if s_end > clip_start and s_start < clip_end:
+            rel_start = max(0.0, s_start - clip_start)
+            rel_end = min(clip_duration, s_end - clip_start)
+            overlapping.append({
+                "rel_start": round(rel_start, 3),
+                "rel_end": round(rel_end, 3),
+                "dur": max(0.01, rel_end - rel_start),
+                "x": int(s.get("x", 0)),
+                "y": int(s.get("y", 0)),
+                "w": int(s.get("w", safe_w // 3)),
+                "h": int(s.get("h", safe_h // 3)),
+                "zone": str(s.get("zone", "bottom_left")),
+            })
+
+    if not overlapping:
+        if shots:
+            fb = shots[-1] if float(shots[-1].get("end", 0.0)) <= clip_start else shots[0]
+            overlapping = [{
+                "rel_start": 0.0,
+                "rel_end": round(clip_duration, 3),
+                "dur": clip_duration,
+                "x": int(fb.get("x", 0)),
+                "y": int(fb.get("y", 0)),
+                "w": int(fb.get("w", safe_w // 3)),
+                "h": int(fb.get("h", safe_h // 3)),
+                "zone": str(fb.get("zone", "bottom_left")),
+            }]
+        else:
+            mw, mh, mx, my, _, _, _ = compute_manual_webcam_crop(safe_w, safe_h, "bottom_left", 0.0, 1.0, 3.0)
+            overlapping = [{
+                "rel_start": 0.0,
+                "rel_end": round(clip_duration, 3),
+                "dur": clip_duration,
+                "x": mx,
+                "y": my,
+                "w": mw,
+                "h": mh,
+                "zone": "bottom_left",
+            }]
+
+    dominant = max(overlapping, key=lambda item: item["dur"])
+    cam_w = max(2, min(safe_w, int(dominant["w"]) & ~1))
+    cam_h = max(2, min(safe_h, int(dominant["h"]) & ~1))
+
+    # Re-center each overlapping shot cleanly into (cam_w, cam_h) so dynamic x/y cuts never overflow
+    normalized_segs: list[dict[str, Any]] = []
+    for seg in overlapping[:12]:
+        cx = seg["x"] + seg["w"] * 0.5
+        cy = seg["y"] + seg["h"] * 0.5
+        nx = max(0, min(safe_w - cam_w, int(round(cx - cam_w * 0.5)) & ~1))
+        ny = max(0, min(safe_h - cam_h, int(round(cy - cam_h * 0.5)) & ~1))
+        if normalized_segs and normalized_segs[-1]["x"] == nx and normalized_segs[-1]["y"] == ny:
+            normalized_segs[-1]["rel_end"] = seg["rel_end"]
+        else:
+            normalized_segs.append({
+                "rel_start": seg["rel_start"],
+                "rel_end": seg["rel_end"],
+                "x": nx,
+                "y": ny,
+                "zone": seg["zone"],
+            })
+
+    first_x = normalized_segs[0]["x"]
+    first_y = normalized_segs[0]["y"]
+    if len(normalized_segs) == 1:
+        cam_x_expr = str(first_x)
+        cam_y_expr = str(first_y)
+    else:
+        cam_x_expr = str(normalized_segs[-1]["x"])
+        cam_y_expr = str(normalized_segs[-1]["y"])
+        for seg in reversed(normalized_segs[:-1]):
+            cut_t = seg["rel_end"]
+            cam_x_expr = f"if(lt(t,{cut_t:.3f}),{seg['x']},{cam_x_expr})"
+            cam_y_expr = f"if(lt(t,{cut_t:.3f}),{seg['y']},{cam_y_expr})"
+
+    target_aspect = 9.0 / 8.0
+    base_h = float(safe_h if (safe_w / float(safe_h)) >= target_aspect else (safe_w / target_aspect))
+    equiv_x = round(first_x / float(max(1, safe_w - cam_w)), 4) if safe_w > cam_w else 0.5
+    equiv_y = round(first_y / float(max(1, safe_h - cam_h)), 4) if safe_h > cam_h else 0.5
+    equiv_zoom = round(max(1.2, min(5.0, base_h / float(max(1, cam_h)))), 2)
+
+    return {
+        "source_width": safe_w,
+        "source_height": safe_h,
+        "game_w": game_w,
+        "game_h": game_h,
+        "game_x": game_x,
+        "game_y": game_y,
+        "cam_w": cam_w,
+        "cam_h": cam_h,
+        "cam_x": first_x,
+        "cam_y": first_y,
+        "cam_x_expr": cam_x_expr,
+        "cam_y_expr": cam_y_expr,
+        "detected_zone": dominant["zone"],
+        "equivalent_x": equiv_x,
+        "equivalent_y": equiv_y,
+        "equivalent_zoom": equiv_zoom,
+        "segments": normalized_segs,
+    }
+
+
+def build_gaming_crop_preview(
+    webcam_data: dict[str, Any],
+    clip_start: float,
+    clip_end: float,
+    crop_anchor_x: float = 0.5,
+) -> dict[str, Any]:
+    """Build frontend preview payload for Gaming Split (both gameplay & webcam crop rectangles)."""
+    regions = get_gaming_split_regions_for_clip(webcam_data, clip_start, clip_end, crop_anchor_x=crop_anchor_x)
+    orig_w = float(max(1, regions["source_width"]))
+    orig_h = float(max(1, regions["source_height"]))
+    requested_preset = str(webcam_data.get("requested_webcam_preset", "auto"))
+    applied_preset = str(webcam_data.get("applied_webcam_preset", requested_preset))
+
+    return {
+        "framing_mode": "gaming_split",
+        "source_width": regions["source_width"],
+        "source_height": regions["source_height"],
+        "crop_width": regions["cam_w"],
+        "crop_height": regions["cam_h"],
+        "already_vertical": False,
+        "requested_tracking_mode": "locked",
+        "applied_tracking_mode": applied_preset,
+        "requested_webcam_preset": requested_preset,
+        "applied_webcam_preset": applied_preset,
+        "detected_zone": regions["detected_zone"],
+        "fallback_reason": webcam_data.get("fallback_reason"),
+        "crop_anchor_x": round(max(0.0, min(1.0, float(crop_anchor_x))), 3),
+        "x": regions["cam_x"],
+        "y": regions["cam_y"],
+        "x_ratio": round(regions["cam_x"] / orig_w, 4),
+        "y_ratio": round(regions["cam_y"] / orig_h, 4),
+        "w_ratio": round(regions["cam_w"] / orig_w, 4),
+        "h_ratio": round(regions["cam_h"] / orig_h, 4),
+        "equivalent_x": regions["equivalent_x"],
+        "equivalent_y": regions["equivalent_y"],
+        "equivalent_zoom": regions["equivalent_zoom"],
+        "game_x_ratio": round(regions["game_x"] / orig_w, 4),
+        "game_y_ratio": round(regions["game_y"] / orig_h, 4),
+        "game_w_ratio": round(regions["game_w"] / orig_w, 4),
+        "game_h_ratio": round(regions["game_h"] / orig_h, 4),
+        "segments": [
+            {
+                "start": seg["rel_start"],
+                "end": seg["rel_end"],
+                "x": seg["x"],
+                "y": seg["y"],
+                "zone": seg["zone"],
+            }
+            for seg in regions["segments"]
+        ],
+    }

@@ -188,10 +188,9 @@ jobs:
           releaseBody: |
             [Download the Windows installer (.exe)](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Clip.Robin_${{ steps.app-version.outputs.version }}_x64-setup.exe)
 
-            - Enabled the Google account option in Windows builds and added release checks for the public account-page address and Google setting.
-            - Fixed Windows local API requests from the Tauri frontend while preserving trusted-origin checks and per-launch authentication. The packaged backend check now tests allowed cross-site requests and rejects untrusted origins and missing/invalid tokens.
-            - Account creation and password recovery use the hosted Clip Robin account page and branded confirmation/reset emails. Google users can choose **Set app password** in their browser, then sign in to Windows with their email and that password.
-            - Kept test and live billing settings separate. Real paid upgrades remain gated until Polar approval and the live payment connection are complete.
+            - Added the **Gaming Split (`720×1280`)** 9:16 framing layout with gameplay stacked in the upper half (`720×640`), the player's webcam in the lower half (`720×640`), and animated subtitles centered directly on the `Y=640` split seam.
+            - Added **Smart Facecam Auto-Detection** powered by YuNet/SCRFD spatial stationarity clustering to automatically locate player webcams across any corner, side edge, or mid-clip OBS scene switch while ignoring transient in-game character faces.
+            - Added **Manual Webcam Overrides & Reframe Preview** (`Top-Left`, `Mid-Left`, `Bottom-Left`, `Top-Right`, `Mid-Right`, `Bottom-Right`, `Bottom-Center`, and custom X / Y / zoom + upper gameplay horizontal anchor) alongside a live 50/50 split preview on Create Clips and a 16:9 dual-crop map in Clips Studio.
 
             Use the Windows installer above to install or update Clip Robin. Local editing and exports are available without an account.
           releaseDraft: false

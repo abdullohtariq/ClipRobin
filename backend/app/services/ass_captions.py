@@ -245,11 +245,18 @@ def generate_ass_subtitles(
         # Square video ends at Y=970, so Y=1050 leaves 35px padding below square video
         pos_y = 1050
         margin_v = play_res_y - pos_y  # 230
+        align_num = 2
+    elif framing_mode == "gaming_split":
+        # Gaming Split seam sits at Y=640 between upper gameplay (0..640) and lower player cam (640..1280)
+        pos_y = play_res_y // 2  # 640
+        margin_v = 0
+        align_num = 5
     else:
         # Standard 16:9 card ends at Y=829, so Y=940 leaves >65px breathing room below card
         # In True 9:16 full-bleed, Y=940 is in the 62-75% height band (73.4% of 1280)
         pos_y = 940
         margin_v = play_res_y - pos_y  # 340
+        align_num = 2
 
     primary_ass = hex_to_ass_color(style_def.primary_color, alpha_fraction=0.0)
     if style_def.accent_color:
@@ -303,7 +310,7 @@ def generate_ass_subtitles(
         if framing_mode == "square_rounded":
             base_top_y = 205 if has_watermark else 190
             line_spacing = 42
-        elif framing_mode == "true_9_16":
+        elif framing_mode in {"true_9_16", "gaming_split"}:
             base_top_y = 175 if has_watermark else 150
             line_spacing = 42
         else:
@@ -342,7 +349,7 @@ def generate_ass_subtitles(
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Default,{font_family},{font_size},{style_primary},{style_secondary},{outline_ass},{back_ass},"
-        f"-1,{italic_flag},0,0,100,100,{letter_spacing},0,{border_style},{outline_w},{shadow_d},2,24,24,{margin_v},1\n"
+        f"-1,{italic_flag},0,0,100,100,{letter_spacing},0,{border_style},{outline_w},{shadow_d},{align_num},24,24,{margin_v},1\n"
         f"{top_line_style_def}"
         "\n"
         "[Events]\n"
@@ -358,7 +365,7 @@ def generate_ass_subtitles(
 
     chunks = _chunk_words(words, anim_id)
 
-    pos_tag = f"\\an2\\pos({play_res_x // 2},{pos_y})"
+    pos_tag = f"\\an{align_num}\\pos({play_res_x // 2},{pos_y})"
 
     for c_idx, chunk in enumerate(chunks):
         chunk_start = chunk[0]["start"]

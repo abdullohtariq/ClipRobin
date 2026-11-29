@@ -11,6 +11,7 @@ import {
   cancelClipGeneration,
   clipDownloadUrl,
   clipUrl,
+  formatWebcamPresetLabel,
   FramingMode,
   generateClips,
   getClips,
@@ -24,7 +25,11 @@ import {
   saveClipWithExplorer,
   setClipTopLine,
   TrackingMode,
+  VALID_FRAMING_MODES,
+  VALID_WEBCAM_PRESETS,
+  WebcamPreset,
 } from "@/src/lib/api";
+import { GamingSplitControls } from "@/src/components/gaming-split-controls";
 import { ModalDialog } from "@/src/components/ui/modal-dialog";
 import { ConfirmDialog } from "@/src/components/ui/confirm-dialog";
 import { ClipSkeletonCard } from "@/src/components/skeletons";
@@ -45,6 +50,10 @@ interface AppliedProjectSettings {
   faceTracking?: boolean;
   trackingMode?: TrackingMode;
   cropAnchorX?: number;
+  webcamPreset?: WebcamPreset;
+  webcamX?: number;
+  webcamY?: number;
+  webcamZoom?: number;
   generationMode?: "random" | "ai";
   requestedGenerationMode?: "random" | "ai";
   appliedGenerationMode?: "random" | "ai";
@@ -96,7 +105,7 @@ const ProClipCard = memo(function ProClipCard({
 
   const clipVersion =
     clip.v ||
-    `${clip.start}_${clip.end}_${clip.framing_mode || ""}_${clip.caption_style || ""}_${clip.caption_animation || ""}_${clip.tracking_mode || ""}_${clip.crop_anchor_x ?? ""}_${clip.top_line || ""}`;
+    `${clip.start}_${clip.end}_${clip.framing_mode || ""}_${clip.caption_style || ""}_${clip.caption_animation || ""}_${clip.tracking_mode || ""}_${clip.crop_anchor_x ?? ""}_${clip.webcam_preset || ""}_${clip.webcam_x ?? ""}_${clip.webcam_y ?? ""}_${clip.webcam_zoom ?? ""}_${clip.top_line || ""}`;
 
   useEffect(() => {
     isActivePlayingRef.current = isActivePlaying;
@@ -497,6 +506,10 @@ function ClipModalViewer({
   const [reframeMode, setReframeMode] = useState<FramingMode>("standard");
   const [reframeTracking, setReframeTracking] = useState<TrackingMode>("locked");
   const [reframeAnchor, setReframeAnchor] = useState<number>(0.5);
+  const [reframeWebcamPreset, setReframeWebcamPreset] = useState<WebcamPreset>("auto");
+  const [reframeWebcamX, setReframeWebcamX] = useState<number>(0.0);
+  const [reframeWebcamY, setReframeWebcamY] = useState<number>(1.0);
+  const [reframeWebcamZoom, setReframeWebcamZoom] = useState<number>(3.0);
   const [reframePreview, setReframePreview] = useState<CropPreviewResponse | null>(null);
   const [isReframing, setIsReframing] = useState(false);
   const [reframeError, setReframeError] = useState("");
@@ -517,12 +530,16 @@ function ClipModalViewer({
     setReframeMode(clip.framing_mode || "standard");
     setReframeTracking(clip.tracking_mode || (clip.face_tracking ? "follow" : "locked"));
     setReframeAnchor(clip.crop_anchor_x ?? 0.5);
+    setReframeWebcamPreset(clip.webcam_preset || "auto");
+    setReframeWebcamX(clip.webcam_x ?? 0.0);
+    setReframeWebcamY(clip.webcam_y ?? 1.0);
+    setReframeWebcamZoom(clip.webcam_zoom ?? 3.0);
     setTopLineInput(clip.top_line || "");
 
     let active = true;
     const clipVersion =
       clip.v ||
-      `${clip.start}_${clip.end}_${clip.framing_mode || ""}_${clip.caption_style || ""}_${clip.caption_animation || ""}_${clip.tracking_mode || ""}_${clip.crop_anchor_x ?? ""}_${clip.top_line || ""}`;
+      `${clip.start}_${clip.end}_${clip.framing_mode || ""}_${clip.caption_style || ""}_${clip.caption_animation || ""}_${clip.tracking_mode || ""}_${clip.crop_anchor_x ?? ""}_${clip.webcam_preset || ""}_${clip.webcam_x ?? ""}_${clip.webcam_y ?? ""}_${clip.webcam_zoom ?? ""}_${clip.top_line || ""}`;
     clipUrl(projectId, clip.file, clipVersion).then((url) => {
       if (active) setVideoUrl(url);
     });
@@ -538,7 +555,11 @@ function ClipModalViewer({
   }, [clip]);
 
   useEffect(() => {
-    if (!clip || activeTab !== "reframe" || reframeMode !== "true_9_16") {
+    if (
+      !clip ||
+      activeTab !== "reframe" ||
+      (reframeMode !== "true_9_16" && reframeMode !== "gaming_split")
+    ) {
       setReframePreview(null);
       return;
     }
@@ -548,15 +569,31 @@ function ClipModalViewer({
       {
         start: clip.start,
         end: clip.end,
+        framingMode: reframeMode,
         trackingMode: reframeTracking,
         cropAnchorX: reframeAnchor,
+        webcamPreset: reframeWebcamPreset,
+        webcamX: reframeWebcamX,
+        webcamY: reframeWebcamY,
+        webcamZoom: reframeWebcamZoom,
       },
       controller.signal,
     )
       .then((res) => setReframePreview(res))
       .catch(() => {});
     return () => controller.abort();
-  }, [clip, activeTab, reframeMode, reframeTracking, reframeAnchor, projectId]);
+  }, [
+    clip,
+    activeTab,
+    reframeMode,
+    reframeTracking,
+    reframeAnchor,
+    reframeWebcamPreset,
+    reframeWebcamX,
+    reframeWebcamY,
+    reframeWebcamZoom,
+    projectId,
+  ]);
 
   useEffect(() => {
     if (hasChildUploadModal && modalVideoRef.current && !modalVideoRef.current.paused) {
@@ -583,6 +620,10 @@ function ClipModalViewer({
         tracking_mode: reframeMode === "true_9_16" ? reframeTracking : "locked",
         crop_anchor_x: reframeAnchor,
         face_tracking: reframeMode === "true_9_16" && reframeTracking === "follow",
+        webcam_preset: reframeMode === "gaming_split" ? reframeWebcamPreset : undefined,
+        webcam_x: reframeMode === "gaming_split" ? reframeWebcamX : undefined,
+        webcam_y: reframeMode === "gaming_split" ? reframeWebcamY : undefined,
+        webcam_zoom: reframeMode === "gaming_split" ? reframeWebcamZoom : undefined,
       });
       onClipUpdated?.(response.clip);
       const nextVersion = response.clip.v || String(Date.now());
@@ -614,6 +655,12 @@ function ClipModalViewer({
         caption_style: clip.caption_style,
         caption_animation: clip.caption_animation,
         face_tracking: clip.face_tracking ?? defaultFaceTracking,
+        tracking_mode: clip.tracking_mode,
+        crop_anchor_x: clip.crop_anchor_x,
+        webcam_preset: clip.webcam_preset,
+        webcam_x: clip.webcam_x,
+        webcam_y: clip.webcam_y,
+        webcam_zoom: clip.webcam_zoom,
       });
       onClipUpdated?.(response.clip);
       const nextVersion = response.clip.v || String(Date.now());
@@ -639,6 +686,12 @@ function ClipModalViewer({
         caption_style: clip.caption_style,
         caption_animation: clip.caption_animation,
         face_tracking: clip.face_tracking ?? defaultFaceTracking,
+        tracking_mode: clip.tracking_mode,
+        crop_anchor_x: clip.crop_anchor_x,
+        webcam_preset: clip.webcam_preset,
+        webcam_x: clip.webcam_x,
+        webcam_y: clip.webcam_y,
+        webcam_zoom: clip.webcam_zoom,
       });
       setTopLineInput("");
       onClipUpdated?.(response.clip);
@@ -732,6 +785,8 @@ function ClipModalViewer({
                     : clip.tracking_mode === "cuts"
                     ? "9:16 Speaker Cuts"
                     : `9:16 Locked (${Math.round((clip.crop_anchor_x ?? 0.5) * 100)}%)`
+                  : clip.framing_mode === "gaming_split"
+                  ? `Gaming Split · ${formatWebcamPresetLabel(clip.applied_webcam_preset || clip.webcam_preset, clip.detected_zone)}`
                   : clip.framing_mode === "square_rounded"
                   ? "1:1 Rounded"
                   : "16:9 Letterbox"}
@@ -855,12 +910,13 @@ function ClipModalViewer({
               <div className="rounded-xl border border-zinc-800 bg-[#0c0c0e] p-4 space-y-4">
                 <div>
                   <span className="text-xs font-semibold text-zinc-200 block mb-2">Aspect ratio</span>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(
                       [
                         { id: "standard", label: "16:9 Letterbox" },
                         { id: "square_rounded", label: "1:1 Rounded" },
                         { id: "true_9_16", label: "Full 9:16" },
+                        { id: "gaming_split", label: "Gaming Split" },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -878,6 +934,24 @@ function ClipModalViewer({
                     ))}
                   </div>
                 </div>
+
+                {reframeMode === "gaming_split" && (
+                  <GamingSplitControls
+                    compact={true}
+                    webcamPreset={reframeWebcamPreset}
+                    onWebcamPresetChange={setReframeWebcamPreset}
+                    webcamX={reframeWebcamX}
+                    onWebcamXChange={setReframeWebcamX}
+                    webcamY={reframeWebcamY}
+                    onWebcamYChange={setReframeWebcamY}
+                    webcamZoom={reframeWebcamZoom}
+                    onWebcamZoomChange={setReframeWebcamZoom}
+                    cropAnchorX={reframeAnchor}
+                    onCropAnchorXChange={setReframeAnchor}
+                    cropPreview={reframePreview}
+                    disabled={isReframing}
+                  />
+                )}
 
                 {reframeMode === "true_9_16" && (
                   <div className="space-y-3 pt-3 border-t border-zinc-800">
@@ -1053,6 +1127,10 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
   const [framingMode, setFramingMode] = useState<FramingMode>("standard");
   const [trackingMode, setTrackingMode] = useState<TrackingMode>("locked");
   const [cropAnchorX, setCropAnchorX] = useState<number>(0.5);
+  const [webcamPreset, setWebcamPreset] = useState<WebcamPreset>("auto");
+  const [webcamX, setWebcamX] = useState<number>(0.0);
+  const [webcamY, setWebcamY] = useState<number>(1.0);
+  const [webcamZoom, setWebcamZoom] = useState<number>(3.0);
   const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("classic");
   const [captionAnimation, setCaptionAnimation] = useState<CaptionAnimation | null>(null);
   const [clipDurationSeconds, setClipDurationSeconds] = useState<ClipDuration>(30);
@@ -1124,8 +1202,24 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
     hydratedProjectRef.current = null;
     try {
       const savedFraming = localStorage.getItem("cliprobin_framing_mode");
-      if (savedFraming && ["standard", "square_rounded", "true_9_16"].includes(savedFraming)) {
+      if (savedFraming && (VALID_FRAMING_MODES as readonly string[]).includes(savedFraming)) {
         setFramingMode(savedFraming as FramingMode);
+      }
+      const savedWebcamPreset = localStorage.getItem("cliprobin_webcam_preset");
+      if (savedWebcamPreset && (VALID_WEBCAM_PRESETS as readonly string[]).includes(savedWebcamPreset)) {
+        setWebcamPreset(savedWebcamPreset as WebcamPreset);
+      }
+      const savedWebcamX = localStorage.getItem("cliprobin_webcam_x");
+      if (savedWebcamX !== null && !Number.isNaN(Number(savedWebcamX))) {
+        setWebcamX(Math.max(0, Math.min(1, Number(savedWebcamX))));
+      }
+      const savedWebcamY = localStorage.getItem("cliprobin_webcam_y");
+      if (savedWebcamY !== null && !Number.isNaN(Number(savedWebcamY))) {
+        setWebcamY(Math.max(0, Math.min(1, Number(savedWebcamY))));
+      }
+      const savedWebcamZoom = localStorage.getItem("cliprobin_webcam_zoom");
+      if (savedWebcamZoom !== null && !Number.isNaN(Number(savedWebcamZoom))) {
+        setWebcamZoom(Math.max(1.2, Math.min(5.0, Number(savedWebcamZoom))));
       }
       const savedTracking = localStorage.getItem("cliprobin_tracking_mode");
       if (savedTracking && ["locked", "cuts", "follow"].includes(savedTracking)) {
@@ -1218,6 +1312,15 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
       framingMode === "true_9_16" &&
       (prevTrackingMode !== trackingMode ||
         Math.abs((appliedSettings.cropAnchorX ?? 0.5) - cropAnchorX) > 0.02);
+    const gamingChanged =
+      framingMode === "gaming_split" &&
+      ((appliedSettings.webcamPreset || "auto") !== webcamPreset ||
+        Math.abs((appliedSettings.cropAnchorX ?? 0.5) - cropAnchorX) > 0.02 ||
+        (webcamPreset !== "auto" &&
+          (Math.abs((appliedSettings.webcamZoom ?? 3.0) - webcamZoom) > 0.05 ||
+            (webcamPreset === "custom" &&
+              (Math.abs((appliedSettings.webcamX ?? 0.0) - webcamX) > 0.02 ||
+                Math.abs((appliedSettings.webcamY ?? 1.0) - webcamY) > 0.02)))));
     const genModeChanged =
       appliedSettings.generationMode !== undefined &&
       appliedSettings.generationMode !== generationMode;
@@ -1227,6 +1330,7 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
     return (
       appliedSettings.framingMode !== framingMode ||
       trackingChanged ||
+      gamingChanged ||
       genModeChanged ||
       clipCountChanged ||
       appliedSettings.clipDurationSeconds !== clipDurationSeconds ||
@@ -1241,6 +1345,10 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
     framingMode,
     trackingMode,
     cropAnchorX,
+    webcamPreset,
+    webcamX,
+    webcamY,
+    webcamZoom,
     generationMode,
     clipCount,
     clipDurationSeconds,
@@ -1347,6 +1455,30 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
                 : typeof firstClip?.crop_anchor_x === "number"
                 ? firstClip.crop_anchor_x
                 : 0.5;
+            const resolvedWebcamPreset: WebcamPreset =
+              opts.webcam_preset && (VALID_WEBCAM_PRESETS as readonly string[]).includes(opts.webcam_preset)
+                ? opts.webcam_preset
+                : firstClip?.webcam_preset && (VALID_WEBCAM_PRESETS as readonly string[]).includes(firstClip.webcam_preset)
+                ? firstClip.webcam_preset
+                : "auto";
+            const resolvedWebcamX =
+              typeof opts.webcam_x === "number"
+                ? opts.webcam_x
+                : typeof firstClip?.webcam_x === "number"
+                ? firstClip.webcam_x
+                : 0.0;
+            const resolvedWebcamY =
+              typeof opts.webcam_y === "number"
+                ? opts.webcam_y
+                : typeof firstClip?.webcam_y === "number"
+                ? firstClip.webcam_y
+                : 1.0;
+            const resolvedWebcamZoom =
+              typeof opts.webcam_zoom === "number"
+                ? opts.webcam_zoom
+                : typeof firstClip?.webcam_zoom === "number"
+                ? firstClip.webcam_zoom
+                : 3.0;
             const appliedMode: "random" | "ai" =
               (opts.applied_generation_mode || opts.generation_mode) === "ai" && isPro && aiModeEnabled
                 ? "ai"
@@ -1357,6 +1489,10 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
               faceTracking: resolvedTracking === "follow",
               trackingMode: resolvedTracking,
               cropAnchorX: resolvedAnchor,
+              webcamPreset: resolvedWebcamPreset,
+              webcamX: resolvedWebcamX,
+              webcamY: resolvedWebcamY,
+              webcamZoom: resolvedWebcamZoom,
               generationMode: appliedMode,
               requestedGenerationMode: opts.requested_generation_mode,
               appliedGenerationMode: opts.applied_generation_mode,
@@ -1374,6 +1510,10 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
             setFramingMode(appliedFraming);
             setTrackingMode(resolvedTracking);
             setCropAnchorX(resolvedAnchor);
+            setWebcamPreset(resolvedWebcamPreset);
+            setWebcamX(resolvedWebcamX);
+            setWebcamY(resolvedWebcamY);
+            setWebcamZoom(resolvedWebcamZoom);
             setGenerationMode(appliedMode);
             setCaptionStyle(appliedStyle);
             setCaptionAnimation(appliedAnim);
@@ -1496,6 +1636,10 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
         {
           trackingMode: effectiveTrackingMode,
           cropAnchorX,
+          webcamPreset,
+          webcamX,
+          webcamY,
+          webcamZoom,
           hostedHookAccountId,
         },
       );
@@ -1538,6 +1682,10 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
         faceTracking: effectiveFt,
         trackingMode: effectiveTrackingMode,
         cropAnchorX,
+        webcamPreset,
+        webcamX,
+        webcamY,
+        webcamZoom,
         generationMode: appliedModeFromServer === "ai" ? "ai" : "random",
         requestedGenerationMode: effectiveGenMode,
         appliedGenerationMode: appliedModeFromServer === "ai" ? "ai" : "random",
@@ -1836,6 +1984,8 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
                       : trackingMode === "cuts"
                       ? "9:16 Cuts"
                       : "9:16 Follow"
+                    : framingMode === "gaming_split"
+                    ? `Gaming Split · ${formatWebcamPresetLabel(webcamPreset)}`
                     : framingMode === "square_rounded"
                     ? "1:1 Rounded"
                     : "16:9"} • {clipDurationSeconds}s • 720×1280 • {showCaptions ? activeCaptionName : "No subs"} • {effectiveShowWatermark ? "Watermark" : "No logo"}
@@ -1956,6 +2106,26 @@ function ProjectClipsContent({ projectId }: { projectId: string }) {
                 onCropAnchorXChange={(anchor) => {
                   setCropAnchorX(anchor);
                   try { localStorage.setItem("cliprobin_crop_anchor_x", String(anchor)); } catch {}
+                }}
+                webcamPreset={webcamPreset}
+                onWebcamPresetChange={(preset) => {
+                  setWebcamPreset(preset);
+                  try { localStorage.setItem("cliprobin_webcam_preset", preset); } catch {}
+                }}
+                webcamX={webcamX}
+                onWebcamXChange={(x) => {
+                  setWebcamX(x);
+                  try { localStorage.setItem("cliprobin_webcam_x", String(x)); } catch {}
+                }}
+                webcamY={webcamY}
+                onWebcamYChange={(y) => {
+                  setWebcamY(y);
+                  try { localStorage.setItem("cliprobin_webcam_y", String(y)); } catch {}
+                }}
+                webcamZoom={webcamZoom}
+                onWebcamZoomChange={(zoom) => {
+                  setWebcamZoom(zoom);
+                  try { localStorage.setItem("cliprobin_webcam_zoom", String(zoom)); } catch {}
                 }}
                 showCaptions={showCaptions}
                 onShowCaptionsChange={(subs) => {

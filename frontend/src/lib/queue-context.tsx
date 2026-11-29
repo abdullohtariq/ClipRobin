@@ -26,6 +26,7 @@ import {
   CaptionAnimation,
   RequestCancelledError,
   TrackingMode,
+  WebcamPreset,
 } from "@/src/lib/api";
 import { ClipDuration } from "@/src/components/clip-settings";
 import { sanitizeProjectName } from "@/src/lib/project-name-utils";
@@ -47,6 +48,10 @@ export interface QueueSettings {
   faceTracking?: boolean;
   trackingMode?: TrackingMode;
   cropAnchorX?: number;
+  webcamPreset?: WebcamPreset;
+  webcamX?: number;
+  webcamY?: number;
+  webcamZoom?: number;
 }
 
 export interface QueueItem {
@@ -451,6 +456,10 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
             signal: abortController.signal,
             trackingMode: settings.trackingMode,
             cropAnchorX: settings.cropAnchorX,
+            webcamPreset: settings.webcamPreset,
+            webcamX: settings.webcamX,
+            webcamY: settings.webcamY,
+            webcamZoom: settings.webcamZoom,
             hostedHookAccountId: settings.hostedHookAccountId,
             onJobCreated: (jid) => {
               activeGenerationJobId = jid;

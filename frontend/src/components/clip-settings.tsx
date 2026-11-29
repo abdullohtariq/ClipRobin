@@ -1,7 +1,17 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { CaptionAnimation, CaptionStyle, FramingMode, TrackingMode } from "@/src/lib/api";
+import {
+  CaptionAnimation,
+  CaptionStyle,
+  FramingMode,
+  TrackingMode,
+  WebcamPreset,
+} from "@/src/lib/api";
+import {
+  GamingSplitCardGraphic,
+  GamingSplitControls,
+} from "./gaming-split-controls";
 import {
   CaptionStylePicker,
   CAPTION_ANIMATION_OPTIONS,
@@ -52,6 +62,14 @@ export interface ClipSettingsProps {
   onTrackingModeChange?: (mode: TrackingMode) => void;
   cropAnchorX?: number;
   onCropAnchorXChange?: (anchor: number) => void;
+  webcamPreset?: WebcamPreset;
+  onWebcamPresetChange?: (preset: WebcamPreset) => void;
+  webcamX?: number;
+  onWebcamXChange?: (x: number) => void;
+  webcamY?: number;
+  onWebcamYChange?: (y: number) => void;
+  webcamZoom?: number;
+  onWebcamZoomChange?: (zoom: number) => void;
   hideFraming?: boolean;
   disabled?: boolean;
   className?: string;
@@ -86,6 +104,14 @@ export function ClipSettings({
   onTrackingModeChange,
   cropAnchorX = 0.5,
   onCropAnchorXChange,
+  webcamPreset = "auto",
+  onWebcamPresetChange,
+  webcamX = 0.0,
+  onWebcamXChange,
+  webcamY = 1.0,
+  onWebcamYChange,
+  webcamZoom = 3.0,
+  onWebcamZoomChange,
   hideFraming = false,
   disabled = false,
   className = "",
@@ -305,7 +331,7 @@ export function ClipSettings({
             <Badge variant="neutral" size="sm">9:16 Canvas</Badge>
           </div>
 
-          <div className="grid grid-cols-1 @md:grid-cols-3 gap-3" role="radiogroup" aria-label="Framing in 9:16 canvas">
+          <div className="grid grid-cols-1 @sm:grid-cols-2 @xl:grid-cols-4 gap-3" role="radiogroup" aria-label="Framing in 9:16 canvas">
             {/* Option 1: 16:9 Letterbox */}
             <OptionCard
               title="16:9 Letterbox"
@@ -358,9 +384,20 @@ export function ClipSettings({
                 </div>
               }
             />
+
+            {/* Option 4: Gaming Split */}
+            <OptionCard
+              title="Gaming Split"
+              subtitle="Top game · Bottom cam"
+              badge={<Badge variant="emerald" size="sm">Gaming</Badge>}
+              selected={framingMode === "gaming_split"}
+              disabled={disabled}
+              onClick={() => onFramingModeChange("gaming_split")}
+              previewGraphic={<GamingSplitCardGraphic />}
+            />
           </div>
 
-          {/* 9:16 Crop Framing Follow Mode - Exclusively in Full 9:16 */}
+          {/* 9:16 Crop Framing Follow Mode or Gaming Split Controls */}
           {framingMode === "true_9_16" ? (
             <div className="rounded-xl border border-zinc-800 bg-[#0c0c0e] p-4 space-y-3 animate-fade-in">
               <div className="flex items-center justify-between gap-2">
@@ -469,10 +506,24 @@ export function ClipSettings({
                 </div>
               )}
             </div>
+          ) : framingMode === "gaming_split" ? (
+            <GamingSplitControls
+              webcamPreset={webcamPreset}
+              onWebcamPresetChange={(p) => onWebcamPresetChange?.(p)}
+              webcamX={webcamX}
+              onWebcamXChange={(x) => onWebcamXChange?.(x)}
+              webcamY={webcamY}
+              onWebcamYChange={(y) => onWebcamYChange?.(y)}
+              webcamZoom={webcamZoom}
+              onWebcamZoomChange={(z) => onWebcamZoomChange?.(z)}
+              cropAnchorX={cropAnchorX}
+              onCropAnchorXChange={(a) => onCropAnchorXChange?.(a)}
+              disabled={disabled}
+            />
           ) : (
             <div className="rounded-xl border border-zinc-800/80 bg-[#0c0c0e] p-2.5 px-3 flex items-center justify-between text-xs text-zinc-400">
-              <span>Locked Crop &amp; Speaker Tracking apply to Full 9:16 Crop.</span>
-              <Badge variant="neutral" size="sm">9:16 Only</Badge>
+              <span>Speaker Tracking &amp; Webcam Split controls apply to Full 9:16 and Gaming Split.</span>
+              <Badge variant="neutral" size="sm">9:16 Modes</Badge>
             </div>
           )}
         </div>

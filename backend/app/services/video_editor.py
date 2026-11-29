@@ -836,6 +836,9 @@ def _build_subtitle_filters(
             text_file.write_text(text, encoding="utf-8")
             if framing_mode == "square_rounded":
                 y_position = f"1010+{line_index * line_height}"
+            elif framing_mode == "gaming_split":
+                start_baseline = 640 - ((len(lines) - 1) * line_height) // 2 + 14
+                y_position = str(start_baseline + line_index * line_height)
             else:
                 y_position = f"h-340-{(len(lines) - line_index - 1) * line_height}"
             subtitle_filters.append(
@@ -934,7 +937,7 @@ def _build_top_line_filters(
     if framing_mode == "square_rounded":
         base_y = 205 if has_watermark else 190
         line_spacing = 42
-    elif framing_mode == "true_9_16":
+    elif framing_mode in {"true_9_16", "gaming_split"}:
         base_y = 175 if has_watermark else 150
         line_spacing = 42
     else:
@@ -988,6 +991,13 @@ def _build_filter_graph(
         base_filter = (
             "crop=w=min(iw\\,ih*9/16):h=ih:x=(iw-ow)/2:y=0,scale=720:1280,format=yuv420p"
         )
+    elif framing_mode == "gaming_split":
+        base_filter = (
+            "[0:v]split=2[v_game_src][v_cam_src];"
+            "[v_game_src]crop=w=min(iw\\,ih*9/8):h=min(ih\\,iw*8/9):x=(iw-ow)/2:y=(ih-oh)/2,scale=720:640,setsar=1[v_top];"
+            "[v_cam_src]crop=w=min(iw\\,ih*9/8)/3:h=min(ih\\,iw*8/9)/3:x=0:y=ih-oh,scale=720:640,setsar=1[v_bot];"
+            "[v_top][v_bot]vstack=inputs=2,drawbox=x=0:y=639:w=720:h=2:color=black@0.85:t=fill,format=yuv420p"
+        )
     elif subtitle_directory is not None:
         _generate_rounded_corner_mask(
             subtitle_directory,
@@ -1040,6 +1050,10 @@ def create_clip(
     language: str | None = None,
     tracking_mode: str | None = None,
     crop_anchor_x: float = 0.5,
+    webcam_preset: str = "auto",
+    webcam_x: float = 0.0,
+    webcam_y: float = 1.0,
+    webcam_zoom: float = 3.0,
 ) -> Path:
     if start_time < 0 or end_time <= start_time:
         raise VideoEditorError("Clip start must be before clip end")
@@ -1228,6 +1242,77 @@ def create_clip(
                         filter_graph = bg_and_square + "," + ",".join(all_text_filters) + "[v]"
                     else:
                         filter_graph = bg_and_square + "[v]"
+
+            elif framing_mode == "gaming_split":
+                from app.services.smart_framing import (
+                    analyze_gaming_webcam,
+                    compute_gaming_game_crop,
+                    compute_manual_webcam_crop,
+                    get_gaming_split_regions_for_clip,
+                )
+                project_dir = output_path.parent.parent if output_path.parent.name == "clips" else source_path.parent
+                try:
+                    webcam_data = analyze_gaming_webcam(
+                        project_directory=project_dir,
+                        ffmpeg_path=ffmpeg_path,
+                        cancel_event=cancel_event,
+                        max_duration=end_time + 1.0,
+                        webcam_preset=webcam_preset,
+                        webcam_x=webcam_x,
+                        webcam_y=webcam_y,
+                        webcam_zoom=webcam_zoom,
+                    )
+                    regions = get_gaming_split_regions_for_clip(
+                        webcam_data, start_time, end_time, crop_anchor_x=crop_anchor_x
+                    )
+                    game_w = regions["game_w"]
+                    game_h = regions["game_h"]
+                    game_x = regions["game_x"]
+                    game_y = regions["game_y"]
+                    cam_w = regions["cam_w"]
+                    cam_h = regions["cam_h"]
+                    cam_x_expr = regions["cam_x_expr"]
+                    cam_y_expr = regions["cam_y_expr"]
+                except Exception:
+                    game_w, game_h, game_x, game_y = compute_gaming_game_crop(1920, 1080, crop_anchor_x)
+                    cam_w, cam_h, cx_fb, cy_fb, _, _, _ = compute_manual_webcam_crop(
+                        1920, 1080, webcam_preset, webcam_x, webcam_y, webcam_zoom
+                    )
+                    cam_x_expr = str(cx_fb)
+                    cam_y_expr = str(cy_fb)
+
+                split_and_stack = (
+                    f"[0:v]split=2[v_game_src][v_cam_src];"
+                    f"[v_game_src]crop=w={game_w}:h={game_h}:x={game_x}:y={game_y},scale=720:640,setsar=1[v_top];"
+                    f"[v_cam_src]crop=w={cam_w}:h={cam_h}:x='{cam_x_expr}':y='{cam_y_expr}',scale=720:640,setsar=1[v_bot];"
+                    f"[v_top][v_bot]vstack=inputs=2,drawbox=x=0:y=639:w=720:h=2:color=black@0.85:t=fill,format=yuv420p"
+                )
+                if watermark_path and watermark_path.is_file():
+                    input_args = ["-i", str(source_path), "-i", str(watermark_path)]
+                    if use_ass and ass_filter:
+                        base_filter_complex = (
+                            f"{split_and_stack},{ass_filter}[base];"
+                            f"{wm_scale_filter};"
+                            f"[base][wm]overlay={wm_x}:{wm_y}"
+                        )
+                    else:
+                        base_filter_complex = (
+                            f"{split_and_stack}[base];"
+                            f"{wm_scale_filter};"
+                            f"[base][wm]overlay={wm_x}:{wm_y}"
+                        )
+                    if (not use_ass) and all_text_filters:
+                        filter_graph = base_filter_complex + "," + ",".join(all_text_filters) + "[v]"
+                    else:
+                        filter_graph = base_filter_complex + "[v]"
+                else:
+                    input_args = ["-i", str(source_path)]
+                    if use_ass and ass_filter:
+                        filter_graph = f"{split_and_stack},{ass_filter}[v]"
+                    elif (not use_ass) and all_text_filters:
+                        filter_graph = split_and_stack + "," + ",".join(all_text_filters) + "[v]"
+                    else:
+                        filter_graph = split_and_stack + "[v]"
 
             else:  # standard (16:9 rounded card in 9:16 vertical)
                 _generate_rounded_corner_mask(

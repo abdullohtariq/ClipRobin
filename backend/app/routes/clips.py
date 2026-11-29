@@ -50,6 +50,10 @@ class TopLineRequest(BaseModel):
     face_tracking: bool | None = None
     tracking_mode: str | None = None
     crop_anchor_x: float | None = None
+    webcam_preset: str | None = None
+    webcam_x: float | None = None
+    webcam_y: float | None = None
+    webcam_zoom: float | None = None
 
 
 class ReframeClipRequest(BaseModel):
@@ -57,6 +61,10 @@ class ReframeClipRequest(BaseModel):
     face_tracking: bool | None = None
     tracking_mode: str | None = None
     crop_anchor_x: float | None = None
+    webcam_preset: str | None = None
+    webcam_x: float | None = None
+    webcam_y: float | None = None
+    webcam_zoom: float | None = None
 
 
 router = APIRouter(prefix="/api/projects")
@@ -106,11 +114,15 @@ def _validate_render_options(
     caption_animation: str | None,
     tracking_mode: str | None = None,
     crop_anchor_x: float | None = None,
+    webcam_preset: str | None = None,
+    webcam_x: float | None = None,
+    webcam_y: float | None = None,
+    webcam_zoom: float | None = None,
 ) -> None:
-    if framing_mode is not None and framing_mode not in {"standard", "square_rounded", "true_9_16"}:
+    if framing_mode is not None and framing_mode not in {"standard", "square_rounded", "true_9_16", "gaming_split"}:
         raise HTTPException(
             status_code=422,
-            detail="Framing mode must be 'standard', 'square_rounded', or 'true_9_16'",
+            detail="Framing mode must be 'standard', 'square_rounded', 'true_9_16', or 'gaming_split'",
         )
     allowed_styles = set(CAPTION_STYLES.keys()).union(STYLE_ALIASES.keys())
     if caption_style is not None and caption_style not in allowed_styles:
@@ -132,6 +144,28 @@ def _validate_render_options(
         raise HTTPException(
             status_code=422,
             detail="Crop anchor must be between 0.0 and 1.0",
+        )
+    if webcam_preset is not None:
+        from app.services.smart_framing import WEBCAM_PRESETS
+        if webcam_preset not in WEBCAM_PRESETS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Webcam preset must be one of: {sorted(WEBCAM_PRESETS)}",
+            )
+    if webcam_x is not None and not (0.0 <= float(webcam_x) <= 1.0):
+        raise HTTPException(
+            status_code=422,
+            detail="Webcam X anchor must be between 0.0 and 1.0",
+        )
+    if webcam_y is not None and not (0.0 <= float(webcam_y) <= 1.0):
+        raise HTTPException(
+            status_code=422,
+            detail="Webcam Y anchor must be between 0.0 and 1.0",
+        )
+    if webcam_zoom is not None and not (1.0 <= float(webcam_zoom) <= 6.0):
+        raise HTTPException(
+            status_code=422,
+            detail="Webcam zoom must be between 1.0 and 6.0",
         )
 
 
@@ -360,6 +394,10 @@ def generate_project_clips(
     face_tracking: bool | None = None,
     tracking_mode: str | None = None,
     crop_anchor_x: float | None = None,
+    webcam_preset: str | None = None,
+    webcam_x: float | None = None,
+    webcam_y: float | None = None,
+    webcam_zoom: float | None = None,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
     if generation_mode not in {"random", "ai"}:
@@ -385,6 +423,10 @@ def generate_project_clips(
         caption_animation,
         tracking_mode=tracking_mode,
         crop_anchor_x=crop_anchor_x,
+        webcam_preset=webcam_preset,
+        webcam_x=webcam_x,
+        webcam_y=webcam_y,
+        webcam_zoom=webcam_zoom,
     )
 
     project_directory = project_or_404(project_id)
@@ -431,6 +473,14 @@ def generate_project_clips(
         bg_kwargs["tracking_mode"] = tracking_mode
     if crop_anchor_x is not None:
         bg_kwargs["crop_anchor_x"] = crop_anchor_x
+    if webcam_preset is not None:
+        bg_kwargs["webcam_preset"] = webcam_preset
+    if webcam_x is not None:
+        bg_kwargs["webcam_x"] = webcam_x
+    if webcam_y is not None:
+        bg_kwargs["webcam_y"] = webcam_y
+    if webcam_zoom is not None:
+        bg_kwargs["webcam_zoom"] = webcam_zoom
     if expected_uid is not None:
         bg_kwargs["expected_uid"] = expected_uid
     if generation_mode == "ai" and hosted_token:
@@ -472,6 +522,10 @@ def run_clip_generation(
     face_tracking: bool | None = None,
     tracking_mode: str | None = None,
     crop_anchor_x: float | None = None,
+    webcam_preset: str | None = None,
+    webcam_x: float | None = None,
+    webcam_y: float | None = None,
+    webcam_zoom: float | None = None,
     expected_uid: str | None = None,
     hosted_hook_token: str | None = None,
 ) -> None:
@@ -498,7 +552,11 @@ def run_clip_generation(
             progress = 3 + round((pct_val / 100.0) * 5)
         elif step == "Analyzing transcript":
             progress = 10
-        elif step.startswith("Analyzing speaker tracking") or step.startswith("Analyzing face tracking"):
+        elif (
+            step.startswith("Analyzing speaker tracking")
+            or step.startswith("Analyzing face tracking")
+            or step.startswith("Analyzing webcam layout")
+        ):
             pct_val = 0
             if ":" in step and "%" in step:
                 try:
@@ -550,6 +608,14 @@ def run_clip_generation(
             gen_kwargs["tracking_mode"] = tracking_mode
         if crop_anchor_x is not None:
             gen_kwargs["crop_anchor_x"] = crop_anchor_x
+        if webcam_preset is not None:
+            gen_kwargs["webcam_preset"] = webcam_preset
+        if webcam_x is not None:
+            gen_kwargs["webcam_x"] = webcam_x
+        if webcam_y is not None:
+            gen_kwargs["webcam_y"] = webcam_y
+        if webcam_zoom is not None:
+            gen_kwargs["webcam_zoom"] = webcam_zoom
         clips = generate_clips(project_directory, **gen_kwargs)
     except ClipGenerationCancelled:
         finish_cancelled_job(job_id, project_id)
@@ -608,6 +674,8 @@ def run_clip_generation(
                     "ai_model": committed_opts.get("ai_model"),
                     "ai_fallback_reason": committed_opts.get("ai_fallback_reason"),
                     "applied_tracking_mode": committed_opts.get("applied_tracking_mode"),
+                    "applied_webcam_preset": committed_opts.get("applied_webcam_preset"),
+                    "detected_zone": committed_opts.get("detected_zone"),
                     "tracking_fallback_reason": committed_opts.get("tracking_fallback_reason"),
                 })
             CANCEL_EVENTS.pop(job_id, None)
@@ -688,6 +756,10 @@ def get_project_clips(project_id: str) -> dict[str, Any]:
     face_tracking = True
     tracking_mode = "follow"
     crop_anchor_x = 0.5
+    webcam_preset = "auto"
+    webcam_x = 0.0
+    webcam_y = 1.0
+    webcam_zoom = 3.0
     if analysis_path.is_file():
         try:
             analysis_data = json.loads(analysis_path.read_text(encoding="utf-8"))
@@ -708,7 +780,27 @@ def get_project_clips(project_id: str) -> dict[str, Any]:
             tracking_mode = str(
                 generation_options.get("tracking_mode") or ("follow" if face_tracking else "locked")
             )
-            crop_anchor_x = float(generation_options.get("crop_anchor_x", 0.5) or 0.5)
+            crop_anchor_x = float(
+                generation_options.get("crop_anchor_x")
+                if generation_options.get("crop_anchor_x") is not None
+                else 0.5
+            )
+            webcam_preset = str(generation_options.get("webcam_preset") or "auto")
+            webcam_x = float(
+                generation_options.get("webcam_x")
+                if generation_options.get("webcam_x") is not None
+                else 0.0
+            )
+            webcam_y = float(
+                generation_options.get("webcam_y")
+                if generation_options.get("webcam_y") is not None
+                else 1.0
+            )
+            webcam_zoom = float(
+                generation_options.get("webcam_zoom")
+                if generation_options.get("webcam_zoom") is not None
+                else 3.0
+            )
         except (json.JSONDecodeError, TypeError, ValueError):
             analysis_clips = {}
 
@@ -737,7 +829,19 @@ def get_project_clips(project_id: str) -> dict[str, Any]:
             "caption_animation": metadata.get("caption_animation", caption_animation),
             "face_tracking": clip_ft,
             "tracking_mode": clip_tm,
-            "crop_anchor_x": float(metadata.get("crop_anchor_x", crop_anchor_x)),
+            "crop_anchor_x": float(
+                metadata.get("crop_anchor_x") if metadata.get("crop_anchor_x") is not None else crop_anchor_x
+            ),
+            "webcam_preset": str(metadata.get("webcam_preset") or webcam_preset),
+            "webcam_x": float(
+                metadata.get("webcam_x") if metadata.get("webcam_x") is not None else webcam_x
+            ),
+            "webcam_y": float(
+                metadata.get("webcam_y") if metadata.get("webcam_y") is not None else webcam_y
+            ),
+            "webcam_zoom": float(
+                metadata.get("webcam_zoom") if metadata.get("webcam_zoom") is not None else webcam_zoom
+            ),
             "requested_generation_mode": generation_options.get("requested_generation_mode"),
             "applied_generation_mode": generation_options.get("applied_generation_mode", generation_options.get("generation_mode")),
             "status": "ready",
@@ -784,17 +888,47 @@ def get_project_crop_preview(
     project_id: str,
     start: float = 0.0,
     end: float = 15.0,
+    framing_mode: str = "true_9_16",
     tracking_mode: str = "locked",
     crop_anchor_x: float = 0.5,
+    webcam_preset: str = "auto",
+    webcam_x: float = 0.0,
+    webcam_y: float = 1.0,
+    webcam_zoom: float = 3.0,
 ) -> dict[str, Any]:
     project_directory = project_or_404(project_id)
+    if framing_mode not in {"true_9_16", "gaming_split"}:
+        raise HTTPException(status_code=422, detail="Preview framing mode must be 'true_9_16' or 'gaming_split'")
     if tracking_mode not in {"locked", "cuts", "follow"}:
         raise HTTPException(status_code=422, detail="Tracking mode must be 'locked', 'cuts', or 'follow'")
     if not (0.0 <= crop_anchor_x <= 1.0):
         raise HTTPException(status_code=422, detail="Crop anchor must be between 0.0 and 1.0")
     try:
-        from app.services.smart_framing import analyze_speaker_tracking, build_clip_crop_preview
         from app.services.video_editor import find_ffmpeg
+        if framing_mode == "gaming_split":
+            from app.services.smart_framing import (
+                WEBCAM_PRESETS,
+                analyze_gaming_webcam,
+                build_gaming_crop_preview,
+            )
+            if webcam_preset not in WEBCAM_PRESETS:
+                raise HTTPException(status_code=422, detail=f"Webcam preset must be one of: {sorted(WEBCAM_PRESETS)}")
+            if not (0.0 <= webcam_x <= 1.0) or not (0.0 <= webcam_y <= 1.0):
+                raise HTTPException(status_code=422, detail="Webcam X and Y anchors must be between 0.0 and 1.0")
+            if not (1.0 <= webcam_zoom <= 6.0):
+                raise HTTPException(status_code=422, detail="Webcam zoom must be between 1.0 and 6.0")
+            wd = analyze_gaming_webcam(
+                project_directory=project_directory,
+                ffmpeg_path=find_ffmpeg(),
+                max_duration=max(1.0, end + 1.0),
+                webcam_preset=webcam_preset,
+                webcam_x=webcam_x,
+                webcam_y=webcam_y,
+                webcam_zoom=webcam_zoom,
+            )
+            return build_gaming_crop_preview(wd, start, end, crop_anchor_x=crop_anchor_x)
+
+        from app.services.smart_framing import analyze_speaker_tracking, build_clip_crop_preview
         td = analyze_speaker_tracking(
             project_directory=project_directory,
             ffmpeg_path=find_ffmpeg(),
@@ -823,18 +957,31 @@ def reframe_single_clip(
         None,
         tracking_mode=payload.tracking_mode,
         crop_anchor_x=payload.crop_anchor_x,
+        webcam_preset=payload.webcam_preset,
+        webcam_x=payload.webcam_x,
+        webcam_y=payload.webcam_y,
+        webcam_zoom=payload.webcam_zoom,
     )
     try:
-        updated_clip = render_single_clip(
-            project_directory=project_directory,
-            clip_id=raw_clip_id,
-            framing_mode=payload.framing_mode,
-            face_tracking=payload.face_tracking,
-            tracking_mode=payload.tracking_mode,
-            crop_anchor_x=payload.crop_anchor_x,
-            preserve_project_options=True,
-            keep_existing_top_line=True,
-        )
+        reframe_kwargs: dict[str, Any] = {
+            "project_directory": project_directory,
+            "clip_id": raw_clip_id,
+            "framing_mode": payload.framing_mode,
+            "face_tracking": payload.face_tracking,
+            "tracking_mode": payload.tracking_mode,
+            "crop_anchor_x": payload.crop_anchor_x,
+            "preserve_project_options": True,
+            "keep_existing_top_line": True,
+        }
+        if payload.webcam_preset is not None:
+            reframe_kwargs["webcam_preset"] = payload.webcam_preset
+        if payload.webcam_x is not None:
+            reframe_kwargs["webcam_x"] = payload.webcam_x
+        if payload.webcam_y is not None:
+            reframe_kwargs["webcam_y"] = payload.webcam_y
+        if payload.webcam_zoom is not None:
+            reframe_kwargs["webcam_zoom"] = payload.webcam_zoom
+        updated_clip = render_single_clip(**reframe_kwargs)
         return {"clip": updated_clip}
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -859,6 +1006,10 @@ def update_clip_top_line(
         payload.caption_animation,
         tracking_mode=payload.tracking_mode,
         crop_anchor_x=payload.crop_anchor_x,
+        webcam_preset=payload.webcam_preset,
+        webcam_x=payload.webcam_x,
+        webcam_y=payload.webcam_y,
+        webcam_zoom=payload.webcam_zoom,
     )
     try:
         render_kwargs: dict[str, Any] = {
@@ -876,6 +1027,14 @@ def update_clip_top_line(
             render_kwargs["tracking_mode"] = payload.tracking_mode
         if payload.crop_anchor_x is not None:
             render_kwargs["crop_anchor_x"] = payload.crop_anchor_x
+        if payload.webcam_preset is not None:
+            render_kwargs["webcam_preset"] = payload.webcam_preset
+        if payload.webcam_x is not None:
+            render_kwargs["webcam_x"] = payload.webcam_x
+        if payload.webcam_y is not None:
+            render_kwargs["webcam_y"] = payload.webcam_y
+        if payload.webcam_zoom is not None:
+            render_kwargs["webcam_zoom"] = payload.webcam_zoom
         updated_clip = render_single_clip(**render_kwargs)
         return {"clip": updated_clip}
     except ValueError as error:
@@ -898,6 +1057,10 @@ def delete_clip_top_line(
     face_tracking: bool | None = None,
     tracking_mode: str | None = None,
     crop_anchor_x: float | None = None,
+    webcam_preset: str | None = None,
+    webcam_x: float | None = None,
+    webcam_y: float | None = None,
+    webcam_zoom: float | None = None,
 ) -> dict[str, Any]:
     project_directory = project_or_404(project_id)
     _assert_no_active_generation(project_id, project_directory)
@@ -908,6 +1071,10 @@ def delete_clip_top_line(
         caption_animation,
         tracking_mode=tracking_mode,
         crop_anchor_x=crop_anchor_x,
+        webcam_preset=webcam_preset,
+        webcam_x=webcam_x,
+        webcam_y=webcam_y,
+        webcam_zoom=webcam_zoom,
     )
     try:
         render_kwargs: dict[str, Any] = {
@@ -925,6 +1092,14 @@ def delete_clip_top_line(
             render_kwargs["tracking_mode"] = tracking_mode
         if crop_anchor_x is not None:
             render_kwargs["crop_anchor_x"] = crop_anchor_x
+        if webcam_preset is not None:
+            render_kwargs["webcam_preset"] = webcam_preset
+        if webcam_x is not None:
+            render_kwargs["webcam_x"] = webcam_x
+        if webcam_y is not None:
+            render_kwargs["webcam_y"] = webcam_y
+        if webcam_zoom is not None:
+            render_kwargs["webcam_zoom"] = webcam_zoom
         updated_clip = render_single_clip(**render_kwargs)
         return {"clip": updated_clip}
     except ValueError as error:

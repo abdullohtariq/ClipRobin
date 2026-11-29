@@ -158,6 +158,69 @@ export type LocalTranscriptionJob = {
 };
 
 export type TrackingMode = "locked" | "cuts" | "follow";
+export type WebcamPreset =
+  | "auto"
+  | "top_left"
+  | "middle_left"
+  | "bottom_left"
+  | "top_right"
+  | "middle_right"
+  | "bottom_right"
+  | "bottom_center"
+  | "custom";
+
+export const VALID_FRAMING_MODES = [
+  "standard",
+  "square_rounded",
+  "true_9_16",
+  "gaming_split",
+] as const;
+
+export const VALID_WEBCAM_PRESETS: readonly WebcamPreset[] = [
+  "auto",
+  "top_left",
+  "middle_left",
+  "bottom_left",
+  "top_right",
+  "middle_right",
+  "bottom_right",
+  "bottom_center",
+  "custom",
+] as const;
+
+export const WEBCAM_PRESET_ANCHORS: Record<Exclude<WebcamPreset, "auto" | "custom">, { x: number; y: number }> = {
+  top_left: { x: 0.0, y: 0.0 },
+  middle_left: { x: 0.0, y: 0.5 },
+  bottom_left: { x: 0.0, y: 1.0 },
+  top_right: { x: 1.0, y: 0.0 },
+  middle_right: { x: 1.0, y: 0.5 },
+  bottom_right: { x: 1.0, y: 1.0 },
+  bottom_center: { x: 0.5, y: 1.0 },
+};
+
+export function formatWebcamPresetLabel(preset?: string | null, detectedZone?: string | null): string {
+  const p = (preset || "auto").toLowerCase();
+  const labels: Record<string, string> = {
+    top_left: "Top-Left",
+    middle_left: "Mid-Left",
+    bottom_left: "Bottom-Left",
+    top_right: "Top-Right",
+    middle_right: "Mid-Right",
+    bottom_right: "Bottom-Right",
+    bottom_center: "Bottom-Center",
+    top_center: "Top-Center",
+    center: "Center",
+    custom: "Custom",
+  };
+  if (p === "auto" || p.startsWith("auto_")) {
+    const zoneKey = detectedZone || (p.startsWith("auto_") ? p.slice(5) : "");
+    if (zoneKey && labels[zoneKey]) {
+      return `Auto (${labels[zoneKey]})`;
+    }
+    return "Auto Cam";
+  }
+  return labels[p] || "Auto Cam";
+}
 
 export type Clip = {
   id: string;
@@ -176,6 +239,12 @@ export type Clip = {
   face_tracking?: boolean;
   tracking_mode?: TrackingMode;
   crop_anchor_x?: number;
+  webcam_preset?: WebcamPreset;
+  webcam_x?: number;
+  webcam_y?: number;
+  webcam_zoom?: number;
+  applied_webcam_preset?: string;
+  detected_zone?: string;
   selection_method?: string;
   provider_id?: string;
   requested_generation_mode?: "random" | "ai";
@@ -202,11 +271,14 @@ export type ClipGenerationJob = {
   tracking_mode?: TrackingMode;
   requested_tracking_mode?: TrackingMode;
   applied_tracking_mode?: string;
+  applied_webcam_preset?: string;
+  detected_zone?: string;
   tracking_fallback_reason?: string | null;
   crop_anchor_x?: number;
 };
 
 export type CropPreviewResponse = {
+  framing_mode?: FramingMode;
   source_width: number;
   source_height: number;
   crop_width: number;
@@ -214,12 +286,25 @@ export type CropPreviewResponse = {
   already_vertical: boolean;
   requested_tracking_mode: TrackingMode;
   applied_tracking_mode: string;
+  requested_webcam_preset?: WebcamPreset;
+  applied_webcam_preset?: string;
+  detected_zone?: string;
   fallback_reason: string | null;
   crop_anchor_x: number;
   x: number;
+  y?: number;
   x_ratio: number;
+  y_ratio?: number;
   w_ratio: number;
-  segments?: Array<{ start: number; end: number; x: number; keyframes?: [number, number][] }>;
+  h_ratio?: number;
+  equivalent_x?: number;
+  equivalent_y?: number;
+  equivalent_zoom?: number;
+  game_x_ratio?: number;
+  game_y_ratio?: number;
+  game_w_ratio?: number;
+  game_h_ratio?: number;
+  segments?: Array<{ start: number; end: number; x: number; y?: number; zone?: string; keyframes?: [number, number][] }>;
 };
 
 export type ActiveJob = {
@@ -462,7 +547,7 @@ export async function getLocalTranscriptionJob(
   return response.json();
 }
 
-export type FramingMode = "standard" | "square_rounded" | "true_9_16";
+export type FramingMode = "standard" | "square_rounded" | "true_9_16" | "gaming_split";
 export type CaptionStyle =
   | "classic"
   | "clean"
@@ -527,6 +612,10 @@ export async function generateClips(
     onJobCreated?: (jobId: string) => void;
     trackingMode?: TrackingMode;
     cropAnchorX?: number;
+    webcamPreset?: WebcamPreset;
+    webcamX?: number;
+    webcamY?: number;
+    webcamZoom?: number;
     hostedHookAccountId?: string;
   },
 ): Promise<{ clips: Clip[]; cancelled: boolean }> {
@@ -543,6 +632,18 @@ export async function generateClips(
   const anchorQuery = options?.cropAnchorX !== undefined
     ? `&crop_anchor_x=${encodeURIComponent(String(options.cropAnchorX))}`
     : "";
+  const webcamPresetQuery = options?.webcamPreset
+    ? `&webcam_preset=${encodeURIComponent(options.webcamPreset)}`
+    : "";
+  const webcamXQuery = options?.webcamX !== undefined
+    ? `&webcam_x=${encodeURIComponent(String(options.webcamX))}`
+    : "";
+  const webcamYQuery = options?.webcamY !== undefined
+    ? `&webcam_y=${encodeURIComponent(String(options.webcamY))}`
+    : "";
+  const webcamZoomQuery = options?.webcamZoom !== undefined
+    ? `&webcam_zoom=${encodeURIComponent(String(options.webcamZoom))}`
+    : "";
   let headers: Record<string, string> | undefined;
   if (generationMode === "ai" && options?.hostedHookAccountId) {
     const session = (await accountClient?.auth.getSession())?.data.session;
@@ -552,7 +653,7 @@ export async function generateClips(
     headers = { Authorization: `Bearer ${session.access_token}` };
   }
   const response = await apiFetch(
-    `${apiUrl}/api/projects/${encodeURIComponent(projectId)}/generate-clips?show_subtitles=${showSubtitles}&clip_duration_seconds=${clipDurationSeconds}&show_watermark=${showWatermark}${framingQuery}${captionQuery}${animQuery}${countQuery}${modeQuery}${faceTrackingQuery}${trackingModeQuery}${anchorQuery}`,
+    `${apiUrl}/api/projects/${encodeURIComponent(projectId)}/generate-clips?show_subtitles=${showSubtitles}&clip_duration_seconds=${clipDurationSeconds}&show_watermark=${showWatermark}${framingQuery}${captionQuery}${animQuery}${countQuery}${modeQuery}${faceTrackingQuery}${trackingModeQuery}${anchorQuery}${webcamPresetQuery}${webcamXQuery}${webcamYQuery}${webcamZoomQuery}`,
     { method: "POST", signal: options?.signal, headers },
   );
   if (!response.ok) {
@@ -672,6 +773,13 @@ export type ProjectGenerationOptions = {
   tracking_mode?: TrackingMode;
   requested_tracking_mode?: TrackingMode;
   applied_tracking_mode?: string;
+  webcam_preset?: WebcamPreset;
+  requested_webcam_preset?: WebcamPreset;
+  applied_webcam_preset?: string;
+  detected_zone?: string;
+  webcam_x?: number;
+  webcam_y?: number;
+  webcam_zoom?: number;
   tracking_fallback_reason?: string | null;
   crop_anchor_x?: number;
   clip_duration_seconds?: number;
@@ -696,8 +804,13 @@ export async function getProjectCropPreview(
   params: {
     start?: number;
     end?: number;
+    framingMode?: FramingMode;
     trackingMode?: TrackingMode;
     cropAnchorX?: number;
+    webcamPreset?: WebcamPreset;
+    webcamX?: number;
+    webcamY?: number;
+    webcamZoom?: number;
   },
   signal?: AbortSignal,
 ): Promise<CropPreviewResponse> {
@@ -707,8 +820,13 @@ export async function getProjectCropPreview(
     {
       start: params.start !== undefined ? String(params.start) : undefined,
       end: params.end !== undefined ? String(params.end) : undefined,
+      framing_mode: params.framingMode,
       tracking_mode: params.trackingMode,
       crop_anchor_x: params.cropAnchorX !== undefined ? String(params.cropAnchorX) : undefined,
+      webcam_preset: params.webcamPreset,
+      webcam_x: params.webcamX !== undefined ? String(params.webcamX) : undefined,
+      webcam_y: params.webcamY !== undefined ? String(params.webcamY) : undefined,
+      webcam_zoom: params.webcamZoom !== undefined ? String(params.webcamZoom) : undefined,
     },
   );
   const response = await apiFetch(url, { signal });
@@ -727,6 +845,10 @@ export async function reframeClip(
     face_tracking?: boolean;
     tracking_mode?: TrackingMode;
     crop_anchor_x?: number;
+    webcam_preset?: WebcamPreset;
+    webcam_x?: number;
+    webcam_y?: number;
+    webcam_zoom?: number;
   },
 ): Promise<{ clip: Clip }> {
   const apiUrl = await getApiUrl();
@@ -821,6 +943,10 @@ export async function setClipTopLine(
     face_tracking?: boolean;
     tracking_mode?: TrackingMode;
     crop_anchor_x?: number;
+    webcam_preset?: WebcamPreset;
+    webcam_x?: number;
+    webcam_y?: number;
+    webcam_zoom?: number;
   },
 ): Promise<{ clip: Clip }> {
   const apiUrl = await getApiUrl();
@@ -839,6 +965,10 @@ export async function setClipTopLine(
         face_tracking: options?.face_tracking,
         tracking_mode: options?.tracking_mode,
         crop_anchor_x: options?.crop_anchor_x,
+        webcam_preset: options?.webcam_preset,
+        webcam_x: options?.webcam_x,
+        webcam_y: options?.webcam_y,
+        webcam_zoom: options?.webcam_zoom,
       }),
     },
   );
@@ -861,6 +991,10 @@ export async function removeClipTopLine(
     face_tracking?: boolean;
     tracking_mode?: TrackingMode;
     crop_anchor_x?: number;
+    webcam_preset?: WebcamPreset;
+    webcam_x?: number;
+    webcam_y?: number;
+    webcam_zoom?: number;
   },
 ): Promise<{ clip: Clip }> {
   const apiUrl = await getApiUrl();
@@ -888,6 +1022,18 @@ export async function removeClipTopLine(
   }
   if (options?.crop_anchor_x !== undefined) {
     query.set("crop_anchor_x", String(options.crop_anchor_x));
+  }
+  if (options?.webcam_preset !== undefined) {
+    query.set("webcam_preset", options.webcam_preset);
+  }
+  if (options?.webcam_x !== undefined) {
+    query.set("webcam_x", String(options.webcam_x));
+  }
+  if (options?.webcam_y !== undefined) {
+    query.set("webcam_y", String(options.webcam_y));
+  }
+  if (options?.webcam_zoom !== undefined) {
+    query.set("webcam_zoom", String(options.webcam_zoom));
   }
   const queryString = query.toString() ? `?${query.toString()}` : "";
   const response = await apiFetch(

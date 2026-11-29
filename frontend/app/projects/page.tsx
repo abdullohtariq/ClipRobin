@@ -8,6 +8,9 @@ import {
   CaptionStyle,
   FramingMode,
   TrackingMode,
+  VALID_FRAMING_MODES,
+  VALID_WEBCAM_PRESETS,
+  WebcamPreset,
   ActiveJob,
   ClipGenerationJob,
   cancelClipGeneration,
@@ -47,6 +50,10 @@ export default function Projects() {
   const [framingOptions, setFramingOptions] = useState<Record<string, FramingMode>>({});
   const [trackingModeOptions, setTrackingModeOptions] = useState<Record<string, TrackingMode>>({});
   const [cropAnchorOptions, setCropAnchorOptions] = useState<Record<string, number>>({});
+  const [webcamPresetOptions, setWebcamPresetOptions] = useState<Record<string, WebcamPreset>>({});
+  const [webcamXOptions, setWebcamXOptions] = useState<Record<string, number>>({});
+  const [webcamYOptions, setWebcamYOptions] = useState<Record<string, number>>({});
+  const [webcamZoomOptions, setWebcamZoomOptions] = useState<Record<string, number>>({});
   const [captionStyleOptions, setCaptionStyleOptions] = useState<Record<string, CaptionStyle>>({});
   const [captionAnimationOptions, setCaptionAnimationOptions] = useState<Record<string, CaptionAnimation | null>>({});
   const [durationOptions, setDurationOptions] = useState<Record<string, ClipDuration>>({});
@@ -59,6 +66,10 @@ export default function Projects() {
   const [defaultFraming, setDefaultFraming] = useState<FramingMode>("standard");
   const [defaultTrackingMode, setDefaultTrackingMode] = useState<TrackingMode>("locked");
   const [defaultCropAnchor, setDefaultCropAnchor] = useState<number>(0.5);
+  const [defaultWebcamPreset, setDefaultWebcamPreset] = useState<WebcamPreset>("auto");
+  const [defaultWebcamX, setDefaultWebcamX] = useState<number>(0.0);
+  const [defaultWebcamY, setDefaultWebcamY] = useState<number>(1.0);
+  const [defaultWebcamZoom, setDefaultWebcamZoom] = useState<number>(3.0);
   const [defaultCaptionStyle, setDefaultCaptionStyle] = useState<CaptionStyle>("classic");
   const [defaultCaptionAnimation, setDefaultCaptionAnimation] = useState<CaptionAnimation | null>(null);
   const [defaultDuration, setDefaultDuration] = useState<ClipDuration>(30);
@@ -70,8 +81,24 @@ export default function Projects() {
     const syncDefaults = () => {
       try {
         const savedFraming = localStorage.getItem("cliprobin_framing_mode");
-        if (savedFraming && ["standard", "square_rounded", "true_9_16"].includes(savedFraming)) {
+        if (savedFraming && (VALID_FRAMING_MODES as readonly string[]).includes(savedFraming)) {
           setDefaultFraming(savedFraming as FramingMode);
+        }
+        const savedWebcamPreset = localStorage.getItem("cliprobin_webcam_preset");
+        if (savedWebcamPreset && (VALID_WEBCAM_PRESETS as readonly string[]).includes(savedWebcamPreset)) {
+          setDefaultWebcamPreset(savedWebcamPreset as WebcamPreset);
+        }
+        const savedWebcamX = localStorage.getItem("cliprobin_webcam_x");
+        if (savedWebcamX !== null && !Number.isNaN(Number(savedWebcamX))) {
+          setDefaultWebcamX(Math.max(0, Math.min(1, Number(savedWebcamX))));
+        }
+        const savedWebcamY = localStorage.getItem("cliprobin_webcam_y");
+        if (savedWebcamY !== null && !Number.isNaN(Number(savedWebcamY))) {
+          setDefaultWebcamY(Math.max(0, Math.min(1, Number(savedWebcamY))));
+        }
+        const savedWebcamZoom = localStorage.getItem("cliprobin_webcam_zoom");
+        if (savedWebcamZoom !== null && !Number.isNaN(Number(savedWebcamZoom))) {
+          setDefaultWebcamZoom(Math.max(1.2, Math.min(5.0, Number(savedWebcamZoom))));
         }
         const savedTrackingMode = localStorage.getItem("cliprobin_tracking_mode");
         if (savedTrackingMode && ["locked", "cuts", "follow"].includes(savedTrackingMode)) {
@@ -295,6 +322,10 @@ export default function Projects() {
         : "locked";
     const effectiveFaceTracking = effectiveTrackingMode === "follow";
     const effectiveAnchor = cropAnchorOptions[projectId] ?? defaultCropAnchor;
+    const effectiveWebcamPreset = webcamPresetOptions[projectId] ?? defaultWebcamPreset;
+    const effectiveWebcamX = webcamXOptions[projectId] ?? defaultWebcamX;
+    const effectiveWebcamY = webcamYOptions[projectId] ?? defaultWebcamY;
+    const effectiveWebcamZoom = webcamZoomOptions[projectId] ?? defaultWebcamZoom;
 
     setGeneratingProject(projectId);
     setGenerationProgress({
@@ -328,6 +359,10 @@ export default function Projects() {
         {
           trackingMode: effectiveTrackingMode,
           cropAnchorX: effectiveAnchor,
+          webcamPreset: effectiveWebcamPreset,
+          webcamX: effectiveWebcamX,
+          webcamY: effectiveWebcamY,
+          webcamZoom: effectiveWebcamZoom,
           hostedHookAccountId,
         },
       );
@@ -675,6 +710,26 @@ export default function Projects() {
                   onCropAnchorXChange={(anchor) => {
                     setCropAnchorOptions((prev) => ({ ...prev, [configureProject.project_id]: anchor }));
                     try { localStorage.setItem("cliprobin_crop_anchor_x", String(anchor)); } catch {}
+                  }}
+                  webcamPreset={webcamPresetOptions[configureProject.project_id] ?? defaultWebcamPreset}
+                  onWebcamPresetChange={(preset) => {
+                    setWebcamPresetOptions((prev) => ({ ...prev, [configureProject.project_id]: preset }));
+                    try { localStorage.setItem("cliprobin_webcam_preset", preset); } catch {}
+                  }}
+                  webcamX={webcamXOptions[configureProject.project_id] ?? defaultWebcamX}
+                  onWebcamXChange={(x) => {
+                    setWebcamXOptions((prev) => ({ ...prev, [configureProject.project_id]: x }));
+                    try { localStorage.setItem("cliprobin_webcam_x", String(x)); } catch {}
+                  }}
+                  webcamY={webcamYOptions[configureProject.project_id] ?? defaultWebcamY}
+                  onWebcamYChange={(y) => {
+                    setWebcamYOptions((prev) => ({ ...prev, [configureProject.project_id]: y }));
+                    try { localStorage.setItem("cliprobin_webcam_y", String(y)); } catch {}
+                  }}
+                  webcamZoom={webcamZoomOptions[configureProject.project_id] ?? defaultWebcamZoom}
+                  onWebcamZoomChange={(zoom) => {
+                    setWebcamZoomOptions((prev) => ({ ...prev, [configureProject.project_id]: zoom }));
+                    try { localStorage.setItem("cliprobin_webcam_zoom", String(zoom)); } catch {}
                   }}
                   showCaptions={subtitleOptions[configureProject.project_id] ?? defaultSubtitles}
                   onShowCaptionsChange={(subs) => {

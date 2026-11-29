@@ -716,3 +716,87 @@ def test_aba_listener_reaction_blip_suppression():
     assignments = _assign_speakers(utterances, {1: tr_a, 2: tr_b}, start_offset=0.0, scene_cuts=[])
     assert assignments == [(0.0, 1)]
 
+
+def test_gaming_webcam_auto_detection_different_corners_and_ingame_rejection():
+    """Verify auto facecam clustering finds webcams in any corner while rejecting transient in-game faces."""
+    from app.services.smart_framing import (
+        _cluster_and_resolve_webcam_shots,
+        get_gaming_split_regions_for_clip,
+    )
+
+    # Scenario 1: Streamer places webcam in Top-Right of 1920x1080 stream, while in-game characters
+    # briefly appear near the center crosshair!
+    sampled_top_right = []
+    for i in range(20):
+        t = round(i * 0.667, 3)
+        dets = [(1730.0, 145.0, 92.0, 115.0, 0.89)]  # Persistent top-right facecam
+        if i in {5, 6, 12}:
+            # Transient small in-game character face near center crosshair (960, 520)
+            dets.append((955.0 + i * 8.0, 515.0, 75.0, 95.0, 0.84))
+        sampled_top_right.append((t, dets))
+
+    shots_tr = _cluster_and_resolve_webcam_shots(sampled_top_right, 1920, 1080, 0.667)
+    assert len(shots_tr) == 1
+    assert shots_tr[0]["zone"] == "top_right"
+    assert shots_tr[0]["x"] > 1400
+    assert shots_tr[0]["y"] == 0  # Snapped cleanly to top border
+
+    # Scenario 2: Streamer places webcam in Middle-Left above chat (x~160, y~540)
+    sampled_mid_left = [
+        (round(i * 0.667, 3), [(165.0, 540.0, 88.0, 110.0, 0.90)])
+        for i in range(15)
+    ]
+    shots_ml = _cluster_and_resolve_webcam_shots(sampled_mid_left, 1920, 1080, 0.667)
+    assert len(shots_ml) == 1
+    assert shots_ml[0]["zone"] == "middle_left"
+    assert shots_ml[0]["x"] == 0
+    assert 300 <= shots_ml[0]["y"] <= 500
+
+    # Scenario 3: Streamer relocates OBS webcam mid-video from Bottom-Left (0..10s) to Bottom-Right (10..20s)!
+    sampled_relocated = []
+    for i in range(30):
+        t = round(i * 0.667, 3)
+        if t < 10.0:
+            sampled_relocated.append((t, [(190.0, 920.0, 95.0, 118.0, 0.91)]))
+        else:
+            sampled_relocated.append((t, [(1730.0, 920.0, 95.0, 118.0, 0.91)]))
+
+    shots_reloc = _cluster_and_resolve_webcam_shots(sampled_relocated, 1920, 1080, 0.667)
+    assert len(shots_reloc) == 2
+    assert shots_reloc[0]["zone"] == "bottom_left"
+    assert shots_reloc[1]["zone"] == "bottom_right"
+
+    regions = get_gaming_split_regions_for_clip(
+        {
+            "source_width": 1920,
+            "source_height": 1080,
+            "shots": shots_reloc,
+        },
+        clip_start=5.0,
+        clip_end=18.0,
+        crop_anchor_x=0.5,
+    )
+    assert "if(lt(t," in regions["cam_x_expr"]
+    assert regions["game_w"] % 2 == 0 and regions["game_h"] % 2 == 0
+    assert regions["cam_w"] % 2 == 0 and regions["cam_h"] % 2 == 0
+
+
+def test_gaming_manual_presets_and_stretched_resolutions():
+    """Verify manual presets and 4:3 / 21:9 gaming resolutions never overflow source bounds."""
+    from app.services.smart_framing import compute_gaming_game_crop, compute_manual_webcam_crop
+
+    for orig_w, orig_h in [(1920, 1080), (2560, 1080), (1440, 1080), (1080, 1920)]:
+        gw, gh, gx, gy = compute_gaming_game_crop(orig_w, orig_h, crop_anchor_x=0.5)
+        assert gw > 0 and gh > 0 and gw % 2 == 0 and gh % 2 == 0
+        assert 0 <= gx <= orig_w - gw
+        assert 0 <= gy <= orig_h - gh
+
+        for preset in ["top_left", "middle_left", "bottom_left", "top_right", "middle_right", "bottom_right", "bottom_center", "custom"]:
+            cw, ch, cx, cy, _, _, _ = compute_manual_webcam_crop(
+                orig_w, orig_h, webcam_preset=preset, webcam_x=0.35, webcam_y=0.72, webcam_zoom=3.2
+            )
+            assert cw > 0 and ch > 0 and cw % 2 == 0 and ch % 2 == 0
+            assert 0 <= cx <= orig_w - cw
+            assert 0 <= cy <= orig_h - ch
+
+

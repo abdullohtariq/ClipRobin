@@ -1,6 +1,6 @@
 # Clip Robin — AI Context, Codebase Audit & Engineering Handbook
 
-> **Clip Robin v0.1.35 engineering handbook.** The current launch status below supersedes pending-work statements in older dated audit entries. Section 5 preserves the detailed findings and their acceptance checks.
+> **Clip Robin v0.1.36 engineering handbook.** The current launch status below supersedes pending-work statements in older dated audit entries. Section 5 preserves the detailed findings and their acceptance checks.
 >
 > **Do NOT delete or overwrite this file.** Maintain and update this context as the project evolves.
 
