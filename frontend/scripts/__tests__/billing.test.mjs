@@ -86,7 +86,9 @@ test("account endpoints require sign-in and ignore caller-supplied account IDs",
   const otherPlan = await handler(request("plan", "other-token"));
   assert.equal((await otherPlan.json()).checkoutAvailable, false);
   assert.equal((await handler(request("checkout", "other-token"))).status, 503);
-  assert.equal(fetch.mock.callCount(), 6);
+  // The designated-test-account gate also blocks included AI before any paid provider call.
+  assert.equal((await handler(request("hooks", "other-token"))).status, 503);
+  assert.equal(fetch.mock.callCount(), 7);
 });
 
 test("checkout uses the verified user, configured recurring product and sandbox mode", async (t) => {

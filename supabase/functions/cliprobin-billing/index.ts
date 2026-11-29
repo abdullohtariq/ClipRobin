@@ -1,17 +1,16 @@
 import { accountIdFrom, billingUrl, checkoutClaim, sign, subscriptionExpiry, validPolarWebhook, validSignature } from "./protocol.mjs";
 import { generateHooks } from "./hooks.mjs";
+import { resolvePolarSettings } from "./settings.mjs";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const publicKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-const polarToken = Deno.env.get("POLAR_ACCESS_TOKEN") ?? "";
-const webhookSecret = Deno.env.get("POLAR_WEBHOOK_SECRET") ?? "";
+const { environment, testMode, polarToken, webhookSecret,
+  organizationId: polarOrganizationId, productId: polarProductId } = resolvePolarSettings((name) => Deno.env.get(name));
 const claimSecret = Deno.env.get("CLIPROBIN_CHECKOUT_SECRET") ?? "";
-const organizationId = accountIdFrom(Deno.env.get("POLAR_ORGANIZATION_ID"));
-const productId = accountIdFrom(Deno.env.get("POLAR_PRODUCT_ID")) ?? "";
+const organizationId = accountIdFrom(polarOrganizationId);
+const productId = accountIdFrom(polarProductId) ?? "";
 const testAccountId = accountIdFrom(Deno.env.get("CLIPROBIN_BILLING_TEST_USER_ID")) ?? "";
-const environment = Deno.env.get("POLAR_ENVIRONMENT") ?? "sandbox";
-const testMode = environment === "sandbox";
 const geminiKey = Deno.env.get("CLIPROBIN_GEMINI_API_KEY") ?? "";
 const budget = Number(Deno.env.get("CLIPROBIN_GEMINI_MONTHLY_BUDGET_CENTS") ?? "0") * 10_000;
 const hooksConfigured = Boolean(geminiKey && Number.isInteger(budget) && budget > 0 && budget <= 2_147_483_647);
