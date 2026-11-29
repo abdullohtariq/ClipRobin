@@ -44,6 +44,7 @@ from app.routes.youtube import router as youtube_router
 
 import hmac
 import os
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -84,13 +85,26 @@ async def enforce_local_api_security(request: Request, call_next):
 	if path == "/api/youtube/oauth/callback" or (method == "GET" and path in {"/", "/api/health"}):
 		return await call_next(request)
 
+	allowed = _allowed_origins()
 	origin = (request.headers.get("origin") or "").strip().rstrip("/")
-	if origin and origin not in _allowed_origins():
+	if origin and origin not in allowed:
 		return JSONResponse(status_code=403, content={"detail": "Cross-origin request rejected"})
 
 	fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
 	if fetch_site == "cross-site":
-		return JSONResponse(status_code=403, content={"detail": "Cross-site request rejected"})
+		origin_trusted = bool(origin and origin in allowed)
+		referer_origin = ""
+		referer = (request.headers.get("referer") or "").strip()
+		if referer and _allows_query_token(method, path):
+			try:
+				parts = urlsplit(referer)
+				if parts.scheme and parts.netloc:
+					referer_origin = f"{parts.scheme}://{parts.netloc}"
+			except ValueError:
+				pass  # Malformed browser metadata must not turn a rejected request into a server error.
+		referer_trusted = bool(referer_origin and referer_origin in allowed)
+		if not origin_trusted and not referer_trusted:
+			return JSONResponse(status_code=403, content={"detail": "Cross-site request rejected"})
 
 	if method != "OPTIONS" and path.startswith("/api/"):
 		expected_token = os.environ.get("CLIPROBIN_API_TOKEN", "").strip()

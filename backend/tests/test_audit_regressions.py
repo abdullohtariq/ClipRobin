@@ -974,6 +974,13 @@ def test_corrupt_watermark_preserves_existing_and_local_api_security(
     assert evil.status_code == 403
     assert "access-control-allow-origin" not in evil.headers
     assert client.get("/api/projects", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get("/api/projects", headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get("/api/watermark/image", headers={"Referer": "https://evil.example/", "Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get("/api/watermark/image", headers={"Referer": "http://[", "Sec-Fetch-Site": "cross-site"}).status_code == 403
+    # Trusted Tauri / local dev origins (e.g. http://tauri.localhost or http://localhost:3000 -> 127.0.0.1) send Sec-Fetch-Site: cross-site
+    assert client.get("/api/projects", headers={"Origin": "http://tauri.localhost", "Sec-Fetch-Site": "cross-site"}).status_code == 200
+    assert client.get("/api/projects", headers={"Origin": "http://localhost:3000", "Sec-Fetch-Site": "cross-site"}).status_code == 200
+    assert client.get("/api/watermark/image", headers={"Referer": "http://tauri.localhost/clips", "Sec-Fetch-Site": "cross-site"}).status_code == 200
     # OAuth callback stays reachable across site redirects
     assert client.get("/api/youtube/oauth/callback", params={"error": "denied"}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 400
 
@@ -983,6 +990,13 @@ def test_corrupt_watermark_preserves_existing_and_local_api_security(
     assert client.get("/api/projects").status_code == 401
     assert client.get("/api/projects", headers={"X-ClipRobin-Token": "wrong"}).status_code == 401
     assert client.get("/api/projects", headers={"X-ClipRobin-Token": "launch_secret_token"}).status_code == 200
+    desktop_headers = {"Origin": "http://tauri.localhost", "Sec-Fetch-Site": "cross-site"}
+    assert client.get("/api/projects", headers=desktop_headers).status_code == 401
+    assert client.get("/api/projects", headers={**desktop_headers, "X-ClipRobin-Token": "wrong"}).status_code == 401
+    assert client.get("/api/projects", headers={**desktop_headers, "X-ClipRobin-Token": "launch_secret_token"}).status_code == 200
+    media_headers = {"Referer": "http://tauri.localhost/clips", "Sec-Fetch-Site": "cross-site"}
+    assert client.get("/api/watermark/image", headers=media_headers).status_code == 401
+    assert client.get("/api/watermark/image", params={"token": "launch_secret_token"}, headers=media_headers).status_code == 200
     # Query token accepted only on media GET paths, rejected on JSON list routes
     assert client.get("/api/projects", params={"token": "launch_secret_token"}).status_code == 401
     assert client.get("/api/watermark/image", params={"token": "launch_secret_token"}).status_code == 200

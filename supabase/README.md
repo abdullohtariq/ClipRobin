@@ -2,7 +2,7 @@
 
 ## Hosted status on November 29, 2026
 
-The [public Account & Plans page](https://cliprobin-accounts.thinarch8.chatgpt.site/subscription/) is deployed and tested. Anonymous HTML, JavaScript, and CSS requests return HTTP 200. Google sign-in returns to this page and loads the owner's existing Test Pro plan. Supabase Auth, new checkout returns, the local configuration, and the GitHub release variable use this address. The v0.1.33 build log verifies the correct account URL, but its Google-auth flag was empty. The repository flag is now `1`; v0.1.34 adds a release guard for both settings and needs its installer/build verification before being reported complete.
+The [public Account & Plans page](https://cliprobin-accounts.thinarch8.chatgpt.site/subscription/) is deployed and tested. Anonymous HTML, JavaScript, and CSS requests return HTTP 200. Google sign-in returns to this page and loads the owner's existing Test Pro plan. Supabase Auth, new checkout returns, the local configuration, and the GitHub release variable use this address. The v0.1.33 build log verifies the correct account URL, but its Google-auth flag was empty. The repository flag is now `1`; the corrected release target is v0.1.35, with guards for both settings and trusted Windows-to-engine requests. The v0.1.34 build was cancelled before publication because of the local-engine rejection; its source tag is retained. Verify the new installer/build before reporting completion.
 
 Google's app is **In production** after completing Branding. Its separate `youtube.upload` permission still needs Google's verification; the Verification Center requires branding verification before enabling the data-access submission.
 
