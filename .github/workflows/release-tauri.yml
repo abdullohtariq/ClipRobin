@@ -122,7 +122,33 @@ jobs:
             if ($health.status -ne 'healthy') { throw 'Packaged backend did not become healthy.' }
             $active = Invoke-RestMethod -Uri "$baseUrl/api/jobs/active" -Headers $headers -NoProxy -TimeoutSec 5
             if ('jobs' -notin $active.PSObject.Properties.Name) { throw 'Packaged backend returned an unexpected jobs response.' }
-            Write-Host 'Verified packaged backend health and the authenticated jobs endpoint.'
+            function Assert-LocalApiStatus {
+              param([string]$Label, [hashtable]$RequestHeaders, [int]$ExpectedStatus)
+              $response = Invoke-WebRequest -Uri "$baseUrl/api/jobs/active" -Headers $RequestHeaders -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
+              if ([int]$response.StatusCode -ne $ExpectedStatus) {
+                throw "$Label returned HTTP $($response.StatusCode); expected $ExpectedStatus."
+              }
+            }
+            Assert-LocalApiStatus -Label 'Authenticated Tauri cross-site request' -ExpectedStatus 200 -RequestHeaders @{
+              Origin = 'http://tauri.localhost'
+              'Sec-Fetch-Site' = 'cross-site'
+              'X-ClipRobin-Token' = $env:CLIPROBIN_API_TOKEN
+            }
+            Assert-LocalApiStatus -Label 'Untrusted cross-site origin' -ExpectedStatus 403 -RequestHeaders @{
+              Origin = 'https://evil.example'
+              'Sec-Fetch-Site' = 'cross-site'
+              'X-ClipRobin-Token' = $env:CLIPROBIN_API_TOKEN
+            }
+            Assert-LocalApiStatus -Label 'Tauri request without a token' -ExpectedStatus 401 -RequestHeaders @{
+              Origin = 'http://tauri.localhost'
+              'Sec-Fetch-Site' = 'cross-site'
+            }
+            Assert-LocalApiStatus -Label 'Tauri request with an invalid token' -ExpectedStatus 401 -RequestHeaders @{
+              Origin = 'http://tauri.localhost'
+              'Sec-Fetch-Site' = 'cross-site'
+              'X-ClipRobin-Token' = 'invalid-smoke-token'
+            }
+            Write-Host 'Verified packaged backend health, authenticated Tauri requests, and origin/token rejection.'
           } catch {
             Get-Content -LiteralPath $stdout, $stderr -Tail 25 -ErrorAction SilentlyContinue
             throw
@@ -163,6 +189,7 @@ jobs:
             [Download the Windows installer (.exe)](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Clip.Robin_${{ steps.app-version.outputs.version }}_x64-setup.exe)
 
             - Enabled the Google account option in Windows builds and added release checks for the public account-page address and Google setting.
+            - Fixed Windows local API requests from the Tauri frontend while preserving trusted-origin checks and per-launch authentication. The packaged backend check now tests allowed cross-site requests and rejects untrusted origins and missing/invalid tokens.
             - Account creation and password recovery use the hosted Clip Robin account page and branded confirmation/reset emails. Google users can choose **Set app password** in their browser, then sign in to Windows with their email and that password.
             - Kept test and live billing settings separate. Real paid upgrades remain gated until Polar approval and the live payment connection are complete.
 
