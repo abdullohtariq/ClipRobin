@@ -325,7 +325,7 @@ test("billing cycle reconciles a missing webhook, handles refunds and enforces c
   assert.equal((await hooks(1800, "other-account")).status, 503);
 
   failGemini = true;
-  assert.equal((await hooks(1800)).status, 502);
+  assert.equal((await hooks(1800)).status, 503);
   assert.equal((await plan()).hookCredits.remaining, 20);
   failGemini = false;
   const firstRun = await hooks(1801);
